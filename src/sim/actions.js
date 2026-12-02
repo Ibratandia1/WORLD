@@ -1,7 +1,7 @@
 import { shiftNow, shiftOf, todayLog, isWorkday, fmtShift, openings, makeJob, nextShift, DAY_NAMES, weekdayOf, sellerAt, incomeTax, roleTitle, POSITIONS, CERTS, positionsOf, posOf, freeSlots, qualifies, bestPosition } from './jobs.js';
 import { furnById, placeFor, comfortOf, sleepBoost, MAX_FURNITURE, ensurePlaced } from './furniture.js';
 import { weeklyRent, occupants, rentalPrice, rentalIncome, RENTAL_RESALE } from './housing.js';
-import { addRel, near, rel, reply, tip as jobTip, canPause } from './social.js';
+import { addRel, near, rel, reply, tip as jobTip, canPause, partnerOf, isPartner } from './social.js';
 import { itemById, hasPhone } from './catalog.js';
 import { isClosed, freeUnits } from './city.js';
 import { AID_EVERY, CAMPAIGN_FEE, TAX_POLICIES, AID_POLICIES, PROJECTS } from './gov.js';
@@ -597,6 +597,92 @@ export const ACTIONS = {
     },
     onStart: (a, w, p) => { const t = target(w, p); w.perform(t, 'listen', { who: a.id, minutes: 30 }); },
     effect: (a, w, p) => { const t = target(w, p); addRel(a, t, 8); a.mood += 10; t.mood += 8; return `🌳 Belle balade avec ${t.name} · ❤ +8`; },
+  },
+
+  // ---------- Amour : draguer, rendez-vous, couple, emménager ensemble ----------
+  flirt: {
+    icon: '💘', label: 'Draguer', here: true, duration: 5, skip: 2,
+    can: (a, w, p) => {
+      const c = nearCheck(a, w, p); if (c !== true) return c;
+      const t = target(w, p);
+      if (isPartner(a, t)) return 'Vous êtes déjà ensemble';
+      if (partnerOf(w, t)) return `${t.name} est déjà en couple`;
+      if (partnerOf(w, a)) return 'Tu es déjà en couple';
+      return rel(a, t) >= 30 ? true : 'Devenez d’abord ami·e·s';
+    },
+    effect: (a, w, p) => {
+      const t = target(w, p);
+      if (Math.random() < 0.3 + rel(a, t) / 200 + t.mood / 400) { addRel(a, t, 6); a.mood += 5; t.mood += 5; return `💘 ${t.name} rougit et sourit · ❤ +6`; }
+      addRel(a, t, -2); return `🙂 ${t.name} sourit poliment, sans plus · ❤ -2`;
+    },
+  },
+  date: {
+    icon: '🌹', label: 'Rendez-vous en tête-à-tête', here: true, duration: 60, cost: 24, skip: 4,
+    can: (a, w, p) => {
+      const c = nearCheck(a, w, p); if (c !== true) return c;
+      const t = target(w, p);
+      if (a.inside == null || w.building(a.inside).type !== 'cafe') return 'Dans un café';
+      if (partnerOf(w, t) && !isPartner(a, t)) return `${t.name} est déjà en couple`;
+      if (rel(a, t) < 45 && !isPartner(a, t)) return 'Vous n’êtes pas assez proches';
+      return canPause(t, w) ? true : `${t.name} n’est pas disponible`;
+    },
+    onStart: (a, w, p) => { const t = target(w, p); w.perform(t, 'listen', { who: a.id, minutes: 60 }); },
+    effect: (a, w, p) => { const t = target(w, p); addRel(a, t, 12); a.mood += 15; t.mood += 15; return `🌹 Belle soirée avec ${t.name} · ❤ +12`; },
+  },
+  ask_out: {
+    icon: '💞', label: 'Proposer d’être en couple', instant: true,
+    can: (a, w, p) => {
+      const c = nearCheck(a, w, p); if (c !== true) return c;
+      const t = target(w, p);
+      if (isPartner(a, t)) return 'Vous êtes déjà ensemble';
+      if (partnerOf(w, a)) return 'Tu es déjà en couple';
+      if (partnerOf(w, t)) return `${t.name} est déjà en couple`;
+      return rel(a, t) >= 70 ? true : 'Il faut être très proches (❤ 70)';
+    },
+    effect: (a, w, p) => {
+      const t = target(w, p);
+      if (t.mood < 35) { addRel(a, t, -2); return `${t.name} : « Pas maintenant… ça ne va pas fort en ce moment. »`; }
+      a.partner = t.id; t.partner = a.id;
+      a.mood += 20; t.mood += 20; addRel(a, t, 5);
+      w.emit('couple', { actor: a, partner: t }); w.emit('couple', { actor: t, partner: a });
+      return `💞 ${t.name} a dit oui ! Vous êtes en couple.`;
+    },
+  },
+  hug: {
+    icon: '🤗', label: 'Câlin', here: true, duration: 2, skip: 2,
+    can: (a, w, p) => { const c = nearCheck(a, w, p); if (c !== true) return c; return isPartner(a, target(w, p)) ? true : 'Seulement avec ton ou ta partenaire'; },
+    effect: (a, w, p) => { const t = target(w, p); addRel(a, t, 2); a.mood += 6; t.mood += 6; return `🤗 Un câlin avec ${t.name} · 😊 +6`; },
+  },
+  move_in: {
+    icon: '🏠', label: 'Proposer d’emménager chez toi', instant: true,
+    can: (a, w, p) => {
+      const t = target(w, p);
+      if (!t || !isPartner(a, t)) return 'Seulement avec ton ou ta partenaire';
+      if (a.home == null) return 'Il te faut d’abord un logement';
+      if (t.home === a.home) return 'Vous vivez déjà ensemble';
+      if (t.housing === 'own') return `${t.name} est propriétaire de son logement`;
+      if (t.rentDue > 0) return `${t.name} doit d’abord payer son loyer`;
+      return true;
+    },
+    effect: (a, w, p) => {
+      const t = target(w, p);
+      t.home = a.home; t.housing = 'partner'; t.rentDue = 0; t.rentLate = 0;
+      a.mood += 10; t.mood += 10;
+      w.emit('movedIn', { actor: a, partner: t });
+      return `🏠 ${t.name} s’installe chez toi${a.housing === 'rent' ? ' : le loyer sera partagé' : ''}.`;
+    },
+  },
+  breakup: {
+    icon: '💔', label: 'Rompre', instant: true,
+    can: (a, w, p) => { const t = target(w, p); return t && isPartner(a, t) ? true : 'Vous n’êtes pas en couple'; },
+    effect: (a, w, p) => {
+      const t = target(w, p);
+      a.partner = null; t.partner = null;
+      for (const o of [a, t]) if (o.housing === 'partner') { o.home = null; o.housing = null; } // celui ou celle qui était hébergé·e s'en va
+      addRel(a, t, -30); a.mood -= 15; t.mood -= 20;
+      w.emit('breakup', { actor: t, partner: a });
+      return `💔 C’est fini avec ${t.name}.`;
+    },
   },
 
   // ---------- Petites actions de rue ----------

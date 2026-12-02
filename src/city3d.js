@@ -1455,8 +1455,20 @@ function lighting() {
   const hq = Math.round(h * 6) / 6;
   if (hq !== lastSunH) { lastSunH = hq; renderer.shadowMap.needsUpdate = true; }
   const ang = ((hq - 6) / 12) * Math.PI;
+  // L'ombre suit la vue : zone carrée autour de ce qu'on regarde (plus petite quand on est près → ombres nettes,
+  // et seules les zones proches de la ville sont redessinées pour l'ombre). Centre posé sur une grille de 3 cases
+  // et taille par paliers : pas de scintillement, recalcul seulement quand on s'est vraiment déplacé.
+  const dist = camera.position.distanceTo(controls.target);
+  const half = dist < 9 ? 12 : dist < 16 ? 17 : dist < 26 ? 23 : 30;
+  const scx = Math.round(controls.target.x / 3) * 3, scz = Math.round(controls.target.z / 3) * 3;
+  if (scx !== shadowAt.x || scz !== shadowAt.z || half !== shadowAt.half) {
+    shadowAt.x = scx; shadowAt.z = scz; shadowAt.half = half;
+    sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half; sc.updateProjectionMatrix();
+    renderer.shadowMap.needsUpdate = true;
+  }
+  sun.target.position.set(scx, 0, scz); sun.target.updateMatrixWorld();
   // soleil venant de la gauche de l'écran : les ombres tombent vers la droite, bien visibles depuis la caméra
-  sun.position.set(CX - 24, 9 + Math.max(0.12, Math.sin(ang)) * 24, CZ + Math.cos(ang) * 18);
+  sun.position.set(scx - 24, 9 + Math.max(0.12, Math.sin(ang)) * 24, scz + Math.cos(ang) * 18);
   sun.intensity = night > 0.6 ? 0.35 : 0.2 + day * 2.9; // la nuit : clair de lune bleuté
   sun.color.set(0xfff1dc).lerp(C(0xff9a5a), Math.min(1, dusk));
   if (night > 0.6) sun.color.set(0x9fb4ff);
@@ -1477,6 +1489,7 @@ function lighting() {
 }
 let forceNight = false;
 let lastSunH = null;
+const shadowAt = { x: null, z: null, half: 0 }; // zone couverte par l’ombre du soleil (suit la vue)
 function updateLights() {
   for (const lp of lightPoles) {
     const ph = phase(world, lp.j.x, lp.j.y);

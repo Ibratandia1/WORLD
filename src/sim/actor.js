@@ -26,6 +26,7 @@ export class Actor {
     this.gifts = {};                // cadeaux en poche (fleurs, chocolats…) : id -> quantité
     this.karma = o.karma ?? 0;
     this.items = {};
+    this.partner = o.partner ?? null; // en couple avec (id)
     this.rentals = o.rentals || [];   // appartements achetés pour louer (ids des immeubles)
     this.owned = o.owned || [];      // achats en boutique (ids du catalogue)
     this.vehicle = o.vehicle || null; // véhicule utilisé dans la rue

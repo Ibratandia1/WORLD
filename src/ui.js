@@ -5,7 +5,7 @@ import { openCustomizer } from './customize.js';
 import { FURNITURE, furnById, comfortOf, COMFORT_CAP, MAX_FURNITURE } from './sim/furniture.js';
 import { ensureAge, isBirthday } from './sim/calendar.js';
 import { fmtShift, DAY_SHORT, MAX_WARNINGS, RAISE_EVERY, JOB_TITLES, openings, isWorkday, POSITIONS, CERTS, positionsOf, posOf, freeSlots, qualifies, bestPosition, expOf } from './sim/jobs.js';
-import { rel, level, near } from './sim/social.js';
+import { rel, level, near, partnerOf, isPartner } from './sim/social.js';
 import { weeklyRent, occupants, LATE_EVICT, rentalPrice, rentalIncome, RENTAL_RESALE } from './sim/housing.js';
 import { freeUnits, isClosed, promo, dishOfDay, LOYALTY_EVERY } from './sim/city.js';
 import { Sound } from './audio.js';
@@ -796,7 +796,9 @@ export class UI {
     ensureAge(p);
     const SN = { printemps: ['printemps', 'spring'], ete: ['été', 'summer'], automne: ['automne', 'autumn'], hiver: ['hiver', 'winter'] };
     const bdSeason = ['printemps', 'ete', 'automne', 'hiver'][Math.floor((p.birthday - 1) / 14)], bdDay = ((p.birthday - 1) % 14) + 1;
-    const ageLine = `<div class="sec"><b>🎂 ${L(`${p.age} ans`, `${p.age} years old`)}${isBirthday(w, p) ? L(' · c’est ton anniversaire !', ' · it’s your birthday!') : ''}</b><p>${L(`Anniversaire : ${bdDay}e jour du ${SN[bdSeason][0]}`, `Birthday: day ${bdDay} of ${SN[bdSeason][1]}`)} · ${L(`An ${w.year}, jour ${w.dayOfYear}/56`, `Year ${w.year}, day ${w.dayOfYear}/56`)}${p.retired ? L(' · à la retraite', ' · retired') : ''}</p></div>`;
+    const pt = partnerOf(w, p);
+    const love = pt ? `<div class="sec"><b>💞 ${L(`En couple avec ${esc(pt.name)}`, `In a relationship with ${esc(pt.name)}`)}</b><p>${pt.home === p.home ? t('Vous vivez ensemble (loyer partagé).') : t('Chacun chez soi pour l’instant.')}</p></div>` : '';
+    const ageLine = love + `<div class="sec"><b>🎂 ${L(`${p.age} ans`, `${p.age} years old`)}${isBirthday(w, p) ? L(' · c’est ton anniversaire !', ' · it’s your birthday!') : ''}</b><p>${L(`Anniversaire : ${bdDay}e jour du ${SN[bdSeason][0]}`, `Birthday: day ${bdDay} of ${SN[bdSeason][1]}`)} · ${L(`An ${w.year}, jour ${w.dayOfYear}/56`, `Year ${w.year}, day ${w.dayOfYear}/56`)}${p.retired ? L(' · à la retraite', ' · retired') : ''}</p></div>`;
     let job;
     if (p.job) {
       const b = w.building(p.job.building);
@@ -1114,6 +1116,17 @@ export class UI {
     extra.push(this.actBtn('gift', { who: t.id }, nGifts ? `Offrir un cadeau (${nGifts})` : null));
     if (p.inside != null && w.building(p.inside).type === 'cafe') extra.push(this.actBtn('treat', { who: t.id }));
     if (p.outdoors) extra.push(this.actBtn('stroll', { who: t.id }));
+    // Amour : draguer → rendez-vous au café → proposer d'être en couple ; puis câlin, vivre ensemble, rompre
+    if (isPartner(p, t)) {
+      extra.push(this.actBtn('hug', { who: t.id }));
+      if (p.inside != null && w.building(p.inside).type === 'cafe') extra.push(this.actBtn('date', { who: t.id }));
+      if (t.home !== p.home) extra.push(this.actBtn('move_in', { who: t.id }));
+      extra.push(this.actBtn('breakup', { who: t.id }));
+    } else if (!partnerOf(w, p) && !partnerOf(w, t) && r >= 20) {
+      extra.push(this.actBtn('flirt', { who: t.id }));
+      if (p.inside != null && w.building(p.inside).type === 'cafe') extra.push(this.actBtn('date', { who: t.id }));
+      if (r >= 55) extra.push(this.actBtn('ask_out', { who: t.id }));
+    }
     // Police : arrêter une personne recherchée · tout le monde : le vol (risqué, la police veille)
     if (isPolice(p) && t.wanted > 0) extra.push(this.actBtn('arrest', { who: t.id }, `Arrêter ${t.name} (recherché·e)`));
     if (near(p, t) && !isPolice(t)) extra.push(this.actBtn('steal', { who: t.id }));
@@ -1134,7 +1147,7 @@ export class UI {
       <div class="topics">${topics}</div>
       <form class="say-form" data-chat><input id="chat-in" maxlength="300" autocomplete="off" placeholder="${tr(reach ? 'Ou écris librement…' : 'Trop loin pour parler')}" ${reach && !this.chatWaiting ? '' : 'disabled'}><button type="submit" ${reach ? '' : 'disabled'}>➤</button></form>${mode}</div>`;
 
-    return `${this.head('🧑', t.name)}<p>${licon} ${tr(lname)} · <span class="hearts">${hearts(r)}</span><br>${L(`${ensureAge(t)} ans`, `${ensureAge(t)} years old`)}${isBirthday(w, t) ? ' · 🎂' : ''}${t.retired ? L(' · retraité·e', ' · retired') : ''}<br>${job}${now}</p>
+    return `${this.head('🧑', t.name)}<p>${isPartner(p, t) ? `💞 <b>${tr('En couple avec toi')}</b>${t.home === p.home ? ` · ${tr('vous vivez ensemble')}` : ''}<br>` : partnerOf(w, t) ? `💍 ${tr('En couple')}<br>` : ''}${licon} ${tr(lname)} · <span class="hearts">${hearts(r)}</span><br>${L(`${ensureAge(t)} ans`, `${ensureAge(t)} years old`)}${isBirthday(w, t) ? ' · 🎂' : ''}${t.retired ? L(' · retraité·e', ' · retired') : ''}<br>${job}${now}</p>
       <div class="sec"><b>${tr('✨ Interagir')}</b><div class="choices">${extra.join('')}</div></div>${chat}`;
   }
 

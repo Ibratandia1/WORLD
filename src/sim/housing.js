@@ -17,6 +17,19 @@ export const RENTAL_RESALE = 0.9;                                               
 // Appelé à chaque nouveau jour. Le loyer de la semaine tombe le lundi.
 export function newDayHousing(w) {
   const monday = weekdayOf(w.day) === 0;
+  // En couple et hébergé·e chez l'autre : on suit son ou sa partenaire (déménagement, départ, expulsion)
+  for (const a of w.actors) {
+    if (a.housing !== 'partner') continue;
+    const pt = a.partner != null ? w.actorById(a.partner) : null;
+    if (!pt || pt.partner !== a.id) { a.partner = pt && pt.partner === a.id ? a.partner : null; a.home = null; a.housing = null; continue; }
+    if (pt.home !== a.home) { a.home = pt.home; if (a.home == null) a.housing = null; }
+  }
+  // Couple : un peu de bonheur chaque matin quand ça va bien entre vous
+  for (const a of w.actors) {
+    const pt = a.partner != null ? w.actorById(a.partner) : null;
+    if (!pt) { if (a.partner != null) a.partner = null; continue; }
+    if ((a.relations[pt.id] || 0) >= 50) a.mood = Math.min(100, a.mood + 4);
+  }
   for (const a of w.actors) {
     if (a.housing !== 'rent' || a.home == null) continue;
     if (a.rentDue > 0) {
@@ -31,7 +44,10 @@ export function newDayHousing(w) {
       }
     }
     if (monday) {
-      const amount = weeklyRent(w.building(a.home));
+      let amount = weeklyRent(w.building(a.home));
+      // partenaire qui vit ici : il ou elle paie sa moitié du loyer (si ses moyens le permettent)
+      const pt = a.partner != null ? w.actorById(a.partner) : null;
+      if (pt && pt.home === a.home && pt.housing === 'partner') { const half = Math.round(amount / 2); if (pt.money >= half) { pt.money -= half; amount -= half; } }
       a.rentDue += amount;
       w.emit('rentBill', { actor: a, amount });
     }

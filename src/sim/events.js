@@ -248,6 +248,9 @@ const PUSHED = {
     text: `« Garder un portefeuille trouvé, c’est du vol. Ce sera une amende de 90 €. »`,
     choices: [{ icon: '👮', label: 'Payer l’amende', action: 'pay_fine' }],
   }),
+  couple: (a, w, e) => ({ icon: '💞', title: 'En couple !', text: `Toi et ${e.partner.name}, c’est officiel. Un rendez-vous au café, un câlin… et pourquoi pas vivre ensemble ?`, choices: OK }),
+  movedIn: (a, w, e) => ({ icon: '🏠', title: 'Vivre ensemble', text: `${e.partner.name} s’installe chez toi. Chaque lundi, vous partagez le loyer.`, choices: OK }),
+  breakup: (a, w, e) => ({ icon: '💔', title: 'Rupture', text: `${e.partner.name} et toi, c’est terminé.`, choices: OK }),
   rentIncome: (a, w, e) => ({
     icon: '🏢', title: 'Loyers encaissés',
     text: `${e.n > 1 ? `Tes ${e.n} appartements en location t’ont` : 'Ton appartement en location t’a'} rapporté ${e.amount} € cette semaine (taxe foncière : ${e.tax} €).`,

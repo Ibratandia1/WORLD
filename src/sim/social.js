@@ -25,6 +25,10 @@ export function near(a, b) {
 
 export const nearby = (w, a) => w.actors.filter(o => o !== a && near(a, o));
 
+// Couple : actor.partner = id de l'autre (des deux côtés). partnerOf ignore un·e partenaire parti·e du quartier.
+export const partnerOf = (w, a) => (a.partner != null ? w.actorById(a.partner) || null : null);
+export const isPartner = (a, b) => a.partner != null && a.partner === b.id;
+
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 
 // Ce que répond `t` quand `a` vient lui parler : dépend de sa situation réelle.
