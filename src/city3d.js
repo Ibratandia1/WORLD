@@ -1543,22 +1543,28 @@ function updateCars(dt) {
     }
     // cône de sécurité : un véhicule (n'importe quel sens) juste devant, sur notre trajectoire → on attend
     // (au bout de 3 s d'attente, on repart doucement : pas de blocage éternel à deux dans un carrefour)
-    if (c.hx != null && cat === 'motor' && (c.coneWait || 0) < 3) for (const o of cars) {
+    if (c.coneFree > 0) c.coneFree -= dt;
+    if (c.hx != null && cat === 'motor' && !(c.coneFree > 0)) for (const o of cars) {
       if (o === c || !o.alive || o.kind === 'bike' || o.px == null) continue;
       const dx = o.px - c.px, dz = o.pz - c.pz, along = dx * c.hx + dz * c.hz, lat = Math.abs(dx * c.hz - dz * c.hx);
       if (along > 0 && along < (c.len + o.len) / 2 + 0.22 && lat < 0.3) { gap = Math.min(gap, 0); break; }
     }
     // carrefour : on n'y entre pas s'il est déjà occupé par un véhicule d'une autre direction
-    if (cat === 'motor' && c.next && jset.has(`${c.next.x},${c.next.y}`) && !jset.has(`${c.x},${c.y}`) && c.t > 0.25) {
+    // (on s'arrête AVANT d'y engager le nez, t ≤ 0,08 ; une fois engagé·e, on termine sa traversée)
+    let jBusy = false;
+    if (cat === 'motor' && c.next && jset.has(`${c.next.x},${c.next.y}`) && !jset.has(`${c.x},${c.y}`) && c.t <= 0.1) {
       for (const o of cars) {
         if (o === c || !o.alive || o.kind === 'bike' || o.px == null || (o.dir[0] === c.dir[0] && o.dir[1] === c.dir[1])) continue;
-        if (Math.abs(o.px - c.next.x) < 0.7 && Math.abs(o.pz - c.next.y) < 0.7) { gap = Math.min(gap, 0); break; }
+        if (Math.abs(o.px - c.next.x) < 0.62 && Math.abs(o.pz - c.next.y) < 0.62) { jBusy = true; break; }
+        // priorité : une autre voiture qui roule vers le même carrefour et en est plus près passe d'abord
+        if (o.v > 0.05 && o.next && o.next.x === c.next.x && o.next.y === c.next.y && !jset.has(`${o.x},${o.y}`) && o.t <= 0.1 && (o.t > c.t + 0.01 || (Math.abs(o.t - c.t) <= 0.01 && cars.indexOf(o) < cars.indexOf(c)))) { jBusy = true; break; }
       }
     }
     let target = c.speed;
     if (gap < 0.18) target = 0; else if (gap < 0.7) target = Math.min(target, leadV + (gap - 0.18) * 1.5);
     // freinage progressif jusqu'à la ligne d'arrêt (t = 0,4 sur la case)
     if (red && c.t <= 0.42) target = Math.min(target, Math.sqrt(2 * 3.2 * Math.max(0, 0.4 - c.t)));
+    if (jBusy) target = Math.min(target, Math.sqrt(2 * 3.2 * Math.max(0, 0.06 - c.t)));
     // bus : arrêt de 4 s à l'abribus de son côté
     if (c.kind === 'bus') {
       const st = busStops.find(b => b.x === c.x && b.y === c.y && b.dir[0] === c.dir[0]);
@@ -1585,7 +1591,9 @@ function updateCars(dt) {
     c.mesh.position.set(px, 0.005, pz);
     c.mesh.rotation.y = Math.atan2(-(c.dir[1] * (1 - k) + nd[1] * k), c.dir[0] * (1 - k) + nd[0] * k);
     c.px = px; c.pz = pz; c.hx = Math.cos(c.mesh.rotation.y); c.hz = -Math.sin(c.mesh.rotation.y);
-    c.coneWait = target === 0 && c.v < 0.02 && !red ? (c.coneWait || 0) + dt : 0; if (c.coneWait > 4) c.coneWait = 0;
+    // bloqué·e plus de 3 s sans feu rouge : on ignore le cône 1,5 s pour se dégager (fin des interblocages)
+    c.coneWait = target === 0 && c.v < 0.02 && !red && !jBusy ? (c.coneWait || 0) + dt : 0;
+    if (c.coneWait > 3) { c.coneWait = 0; c.coneFree = 1.5; }
     if (c.kind !== 'bike') { c.mesh.updateMatrix(); const im = VI[c.type]; if (im.count < MAX_VEH) { im.setMatrixAt(im.count, c.mesh.matrix); im.setColorAt(im.count, c.color); im.count++; } }
     // feux : phares (la nuit), feux arrière (stop plus forts), clignotant orange avant un virage
     if (c.kind !== 'bike' && li + 4 <= MAX_VEH * 4) {
@@ -1835,6 +1843,7 @@ const pins = [];
 const camGoal = { t: null };
 const TV1 = new THREE.Vector3(), TV2 = new THREE.Vector3(), TV3 = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), GOAL = new THREE.Vector3();
 const api = { renderer, scene, camera, controls };
+api.debugCars = () => cars; // (débogage : state.city3d.debugCars())
 function centerOn(x, z, instant = false) {
   const goal = new THREE.Vector3(x, 0, z);
   if (instant) { const d = goal.clone().sub(controls.target); controls.target.add(d); camera.position.add(d); return; }
