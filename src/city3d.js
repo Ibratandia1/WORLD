@@ -444,6 +444,7 @@ water.receiveShadow = true; scene.add(water);
 
 // Marquages : passages piétons, pointillés, double ligne de la rue principale
 const roadAt = (x, y) => T(x, y) && T(x, y).ground === 'road';
+const jset0 = new Set(map.junctions.map(j => `${j.x},${j.y}`));
 for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
   const t = T(x, y);
   if (t.ground !== 'road') continue;
@@ -464,6 +465,13 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       for (const w of [-0.06, 0.06]) markGeos.push(new THREE.CylinderGeometry(0.03, 0.03, 0.005, 10).translate(alongX ? x + w : x + o, 0.009, alongX ? y + o : y + w));
       markGeos.push(alongX ? box(0.12, 0.005, 0.012, x, 0.007, y + o) : box(0.012, 0.005, 0.12, x + o, 0.007, y));
     }
+  }
+  if (!t.crossing) for (const [dx, dy] of alongX ? [[1, 0], [-1, 0]] : [[0, 1], [0, -1]]) {
+    const n = T(x + dx, y + dy);
+    if (!n || !n.crossing) continue;
+    // la voiture qui va dans le sens (dx, dy) roule à droite : décalage (-dy, dx)
+    const cx = x + dx * 0.45 - dy * 0.25, cz = y + dy * 0.45 + dx * 0.25;
+    markGeos.push(alongX ? box(0.05, 0.004, 0.42, cx, yy, cz) : box(0.42, 0.004, 0.05, cx, yy, cz));
   }
   if (t.crossing) {
     for (let k = 0; k < 6; k++) {
@@ -1141,6 +1149,22 @@ const heads = new THREE.InstancedMesh(headGeo, mats.bulb, lamps.length);
 lamps.forEach(([x, y], i) => { m4.makeTranslation(x, 0, y); poles.setMatrixAt(i, m4); heads.setMatrixAt(i, m4); });
 poles.castShadow = true; scene.add(poles, heads);
 
+// Plaques d'égout sur la chaussée, grilles d'évacuation le long du trottoir
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  const t = T(x, y);
+  if (!t || t.ground !== 'road' || t.crossing || jset0.has(`${x},${y}`)) continue;
+  const alongX = roadAt(x + 1, y) || roadAt(x - 1, y);
+  if ((x * 7 + y * 13) % 9 === 0) {
+    const o = ((x + y) % 2 ? 1 : -1) * 0.24;
+    solidGeos.push(paint(new THREE.CylinderGeometry(0.075, 0.075, 0.006, 12).translate(alongX ? x : x + o, 0.004, alongX ? y + o : y), 0x5b5f68, 0x3e4149));
+  }
+  if ((x + y * 5) % 6 === 0) for (const sgn of [1, -1]) {
+    const curb = alongX ? !roadAt(x, y + sgn) : !roadAt(x + sgn, y);
+    if (!curb) continue;
+    const o = sgn * (0.5 + RW - 0.04);
+    solidGeos.push(paint(alongX ? box(0.14, 0.005, 0.05, x + 0.2, 0.006, y + o) : box(0.05, 0.005, 0.14, x + o, 0.006, y + 0.2), 0x2b2d33));
+  }
+}
 // Feux tricolores aux carrefours (3 lampes par poteau, couleur mise à jour selon sim/traffic.js)
 const lightPoles = [];
 // toutes les lampes en UN seul objet instancié (avant : 3 objets par poteau = des dizaines d'appels de dessin)
@@ -1222,7 +1246,7 @@ function vehicleGeo(kind, col) {
       paint(new THREE.CylinderGeometry(0.04, 0.04, 0.03, 10).rotateZ(Math.PI / 2).translate(0, 0.04, 0.14), 0x111111),
       paint(new THREE.CylinderGeometry(0.04, 0.04, 0.03, 10).rotateZ(Math.PI / 2).translate(0, 0.04, -0.13), 0x111111),
     ]);
-  } else g = carGeo(col).rotateY(-Math.PI / 2);
+  } else g = VEH.car.build(col).rotateY(-Math.PI / 2);
   vehGeoCache.set(key, g);
   return g;
 }
@@ -1247,16 +1271,87 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
   const dir = x === 0 ? [1, 0] : x === W - 1 ? [-1, 0] : y === H - 1 ? [0, -1] : null;
   if (dir) { gates.push({ x, y, dir }); if (T(x, y).avenue) gates.push({ x, y, dir }); }
 }
-function carGeo(col) {
-  const parts = [
-    paint(box(0.62, 0.14, 0.3, 0, 0.06, 0), col),
-    paint(box(0.34, 0.12, 0.26, -0.03, 0.2, 0), col),
-    paint(box(0.3, 0.09, 0.27, -0.03, 0.21, 0), 0x2a3a50),
-  ];
-  for (const [dx, dz] of [[0.2, 0.15], [-0.2, 0.15], [0.2, -0.15], [-0.2, -0.15]]) parts.push(paint(new THREE.CylinderGeometry(0.06, 0.06, 0.05, 10).rotateX(Math.PI / 2).translate(dx, 0.06, dz), 0x1c1c22));
-  return mergeGeometries(parts);
+// Véhicules (construits dans l'axe x, avant vers +x) : voiture, camionnette, taxi, bus
+const wheels = (parts, xs, half = 0.15, r = 0.06) => { for (const dx of xs) for (const dz of [half, -half]) parts.push(paint(new THREE.CylinderGeometry(r, r, 0.05, 10).rotateX(Math.PI / 2).translate(dx, r, dz), 0x1c1c22)); };
+const GLASS = 0x2a3a50, TRIM = 0x8d939c;
+const VEH = {
+  car: { len: 0.62, colors: CAR_COLORS, lights: [0.31, 0.1, 0.11], build: col => {
+    const p = [
+      paint(box(0.62, 0.11, 0.3, 0, 0.05, 0), col),                  // caisse
+      paint(box(0.16, 0.03, 0.29, 0.22, 0.155, 0), shade(col, 0.95)), // capot
+      paint(box(0.34, 0.12, 0.27, -0.04, 0.16, 0), col),              // habitacle
+      paint(box(0.3, 0.085, 0.275, -0.04, 0.175, 0), GLASS),          // vitres
+      paint(box(0.02, 0.04, 0.31, 0.31, 0.06, 0), TRIM), paint(box(0.02, 0.04, 0.31, -0.31, 0.06, 0), TRIM), // pare-chocs
+    ];
+    wheels(p, [0.2, -0.2]); return mergeGeometries(p);
+  } },
+  van: { len: 0.74, colors: [0xf2f2f2, 0xe8e2d0, 0x3d6fd8, 0xd9922b], lights: [0.37, 0.11, 0.12], build: col => {
+    const p = [
+      paint(box(0.74, 0.27, 0.32, -0.02, 0.05, 0), col),              // caisse haute
+      paint(box(0.16, 0.12, 0.3, 0.29, 0.2, 0), col),                 // cabine
+      paint(box(0.02, 0.1, 0.28, 0.37, 0.21, 0), GLASS),              // pare-brise
+      paint(box(0.1, 0.08, 0.322, 0.29, 0.22, 0), GLASS),             // vitres latérales
+      paint(box(0.45, 0.05, 0.322, -0.12, 0.17, 0), shade(col, 0.82)), // bande sur le côté
+    ];
+    wheels(p, [0.24, -0.24], 0.16); return mergeGeometries(p);
+  } },
+  taxi: { len: 0.64, colors: [0x2b2f3a, 0xf2f2f2, 0x9aa0aa], lights: [0.32, 0.1, 0.11], build: col => {
+    const p = [
+      paint(box(0.64, 0.11, 0.3, 0, 0.05, 0), col),
+      paint(box(0.36, 0.12, 0.27, -0.04, 0.16, 0), col),
+      paint(box(0.32, 0.085, 0.275, -0.04, 0.175, 0), GLASS),
+      paint(box(0.1, 0.04, 0.14, -0.04, 0.28, 0), 0x4bbf8b),          // lumineux « TAXI » (vert = libre, comme à Paris)
+      paint(box(0.02, 0.04, 0.31, 0.32, 0.06, 0), TRIM), paint(box(0.02, 0.04, 0.31, -0.32, 0.06, 0), TRIM),
+    ];
+    wheels(p, [0.21, -0.21]); return mergeGeometries(p);
+  } },
+  bus: { len: 1.2, colors: [0x2f9e5f], lights: [0.6, 0.12, 0.12], build: col => {
+    const p = [
+      paint(box(1.2, 0.16, 0.34, 0, 0.05, 0), col),                   // bas de caisse (vert)
+      paint(box(1.2, 0.13, 0.34, 0, 0.21, 0), 0xf4f4f0),              // haut blanc
+      paint(box(1.08, 0.09, 0.345, -0.03, 0.235, 0), GLASS),          // bandeau de vitres
+      paint(box(0.02, 0.15, 0.3, 0.6, 0.2, 0), GLASS),                // pare-brise
+      paint(box(0.04, 0.025, 0.2, 0.585, 0.335, 0), 0xffb020),        // girouette (ligne)
+      paint(box(1.16, 0.02, 0.3, 0, 0.34, 0), 0xdcdcd6),              // toit
+    ];
+    wheels(p, [0.38, -0.38], 0.16, 0.065); return mergeGeometries(p);
+  } },
+};
+const vehGeo = new Map(); // (type|couleur) → géométrie, construite une fois
+const geoFor = (type, col) => { const k = type + '|' + col; if (!vehGeo.has(k)) vehGeo.set(k, VEH[type].build(col)); return vehGeo.get(k); };
+// Feux des véhicules : TOUS dans un seul objet instancié (phares, feux arrière, stop, clignotants) + flaques de phares au sol la nuit
+const MAX_VEH = 24;
+const vlights = new THREE.InstancedMesh(new THREE.BoxGeometry(0.02, 0.035, 0.06), new THREE.MeshBasicMaterial({ toneMapped: false }), MAX_VEH * 4);
+vlights.count = 0; vlights.frustumCulled = false; vlights.userData.noTap = true; scene.add(vlights);
+const poolTex = canvasTex(64, (g, S) => { const gr = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2); gr.addColorStop(0, 'rgba(255,240,200,0.9)'); gr.addColorStop(1, 'rgba(255,240,200,0)'); g.fillStyle = gr; g.fillRect(0, 0, S, S); });
+const vpools = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.55, 0.4).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: poolTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.55 }), MAX_VEH);
+vpools.count = 0; vpools.frustumCulled = false; vpools.userData.noTap = true; scene.add(vpools);
+const VL = { off: C(0x3a1010), red: C(0xff2a20).multiplyScalar(1.4), brake: C(0xff3a2a).multiplyScalar(3), amber: C(0xffa420).multiplyScalar(2.6), head: C(0xfff4d8).multiplyScalar(2.4), dayHead: C(0xe8e8e0) };
+const lm = new THREE.Matrix4(), lo = new THREE.Matrix4();
+// Arrêts de bus : sur le trottoir de la rue principale, un de chaque côté (le bus s'arrête 4 s)
+const busStops = [];
+{
+  const avY = (() => { for (let y = 0; y < H; y++) if (T(Math.floor(W / 2), y) && T(Math.floor(W / 2), y).avenue) return y; return null; })();
+  if (avY != null) for (const [sx, side] of [[Math.round(W * 0.56), -1], [Math.round(W * 0.44), 1]]) {
+    let x = sx;
+    for (let k = 0; k < 6 && !(T(x, avY + side) && !T(x, avY + side).deco && T(x, avY + side).building == null && T(x, avY + side).ground !== 'road'); k++) x++;
+    const t = T(x, avY + side);
+    if (!t || t.deco || t.building != null || t.ground === 'road') continue;
+    busStops.push({ x, y: avY, dir: side === 1 ? [1, 0] : [-1, 0], sx: x, sy: avY + side, side });
+  }
+  const sg = [];
+  for (const st of busStops) {
+    const cx = st.sx, cz = st.sy - st.side * 0.08, back = cz + st.side * 0.14; // la rue est du côté -side
+    sg.push(paint(box(0.78, 0.025, 0.34, cx, 0.6, cz + st.side * 0.02), 0xdfe3e8));            // toit
+    sg.push(paint(box(0.74, 0.42, 0.02, cx, 0.16, back), 0xa9c7d6));                          // paroi vitrée du fond
+    for (const ex of [-0.37, 0.37]) sg.push(paint(box(0.025, 0.46, 0.025, cx + ex, 0.14, back), 0x5b6270)); // montants
+    sg.push(paint(box(0.02, 0.4, 0.26, cx + 0.37, 0.18, cz + st.side * 0.02), 0x7b5cf0));       // panneau d'affichage coloré
+    sg.push(paint(box(0.44, 0.03, 0.1, cx - 0.06, 0.24, back - st.side * 0.07), 0x8d6a4a));     // banc
+    sg.push(paint(box(0.02, 0.62, 0.02, cx - 0.48, 0.08, cz - st.side * 0.1), 0x5b6270));       // poteau d'arrêt
+    sg.push(paint(box(0.04, 0.12, 0.14, cx - 0.48, 0.66, cz - st.side * 0.1), 0x2f9e5f));       // panneau BUS
+  }
+  if (sg.length) add(sg, mats.solid);
 }
-const carGeos = CAR_COLORS.map(carGeo);
 // Cycliste (vélo + personne), construit dans l'axe x comme les voitures
 function bikeGeo(shirt, along = 'x') {
   const parts = [];
@@ -1285,17 +1380,29 @@ function pickNext(c) {
 }
 // Voitures sur leur voie (à droite), vélos sur la piste cyclable, plus lents
 const LANE = { car: 0.24, bike: 0.5 + RW - 0.115 };
+// type de véhicule tiré au sort (les bus seulement sur la rue principale, depuis ses deux bouts)
 function spawnCar(kind = 'car') {
-  const gt = gates[Math.floor(rnd() * gates.length)];
-  const geo = kind === 'bike' ? riderGeos[Math.floor(rnd() * riderGeos.length)] : carGeos[Math.floor(rnd() * carGeos.length)];
+  let gt = gates[Math.floor(rnd() * gates.length)];
+  let type = kind;
+  if (kind === 'car') { const r = rnd(); type = r < 0.62 ? 'car' : r < 0.82 ? 'van' : 'taxi'; }
+  if (kind === 'bus') { const av = gates.filter(g => T(g.x, g.y).avenue); if (!av.length) return; gt = av[Math.floor(rnd() * av.length)]; }
+  const def = VEH[type];
+  const geo = kind === 'bike' ? riderGeos[Math.floor(rnd() * riderGeos.length)] : geoFor(type, def.colors[Math.floor(rnd() * def.colors.length)]);
   const mesh = new THREE.Mesh(geo, mats.solid);
   scene.add(mesh);
-  const c = { kind, mesh, x: gt.x, y: gt.y, dir: gt.dir, t: 0, speed: kind === 'bike' ? 0.9 + rnd() * 0.4 : 2.0 + rnd(), alive: true };
+  const speed = kind === 'bike' ? 0.9 + rnd() * 0.4 : kind === 'bus' ? 1.5 : type === 'van' ? 1.8 + rnd() * 0.5 : 2.0 + rnd();
+  const c = { kind, type, mesh, x: gt.x, y: gt.y, dir: gt.dir, t: 0, v: speed * 0.7, speed, len: kind === 'bike' ? 0.3 : def.len, alive: true, brake: false, served: null };
   c.next = pickNext(c);
   cars.push(c);
 }
+// le bus va tout droit le long de la rue principale
+const pickNextBus = c => (roadAt(c.x + c.dir[0], c.y + c.dir[1]) ? { x: c.x + c.dir[0], y: c.y + c.dir[1], dir: c.dir } : null);
 for (let i = 0; i < 10; i++) { spawnCar(); const c = cars[cars.length - 1]; for (let k = Math.floor(rnd() * 14); k > 0 && c.next; k--) { c.x = c.next.x; c.y = c.next.y; c.dir = c.next.dir; c.next = pickNext(c); } }
+let busClock = 0;
 function updateCars(dt) {
+  const night = world.hour < 7 || world.hour >= 20.5;
+  const blink = Math.floor(performance.now() / 380) % 2 === 0;
+  let li = 0, pi = 0;
   for (const c of cars) {
     if (!c.next) { c.alive = false; continue; }
     const axis = c.next.dir[0] !== 0 ? 'x' : 'y';
@@ -1305,30 +1412,78 @@ function updateCars(dt) {
       && Math.abs(cr.jx - c.next.x) + Math.abs(cr.jy - c.next.y) < Math.abs(cr.jx - c.x) + Math.abs(cr.jy - c.y)
       && !carMayGo(world, cr.jx, cr.jy, cr.axis);
     const red = redCross || (jset.has(`${c.next.x},${c.next.y}`) && !jset.has(`${c.x},${c.y}`) && !curT.crossing && !carMayGo(world, c.next.x, c.next.y, axis));
-    const ahead = cars.some(o => o !== c && o.alive && o.kind === c.kind && o.dir[0] === c.dir[0] && o.dir[1] === c.dir[1] && (() => {
+    // véhicule devant (même sens, même voie) : on garde ses distances et on se cale sur sa vitesse
+    const cat = c.kind === 'bike' ? 'bike' : 'motor';
+    let gap = Infinity, leadV = 0;
+    for (const o of cars) {
+      if (o === c || !o.alive || (o.kind === 'bike' ? 'bike' : 'motor') !== cat || o.dir[0] !== c.dir[0] || o.dir[1] !== c.dir[1]) continue;
       const ax = ((o.x + o.dir[0] * o.t) - (c.x + c.dir[0] * c.t)) * c.dir[0] + ((o.y + o.dir[1] * o.t) - (c.y + c.dir[1] * c.t)) * c.dir[1];
       const side = Math.abs((o.x - c.x) * c.dir[1] - (o.y - c.y) * c.dir[0]);
-      return ax > 0 && ax < 0.9 && side < 0.3;
-    })());
-    if (red && c.t <= 0.42) c.t = Math.min(0.4, c.t + c.speed * dt);
-    else if (!ahead) c.t += c.speed * dt;
-    while (c.t >= 1 && c.next) { c.t -= 1; c.x = c.next.x; c.y = c.next.y; c.dir = c.next.dir; c.next = pickNext(c); }
+      if (ax > 0 && side < 0.3) { const g = ax - (o.len + c.len) / 2; if (g < gap) { gap = g; leadV = o.v; } }
+    }
+    let target = c.speed;
+    if (gap < 0.18) target = 0; else if (gap < 0.7) target = Math.min(target, leadV + (gap - 0.18) * 1.5);
+    // freinage progressif jusqu'à la ligne d'arrêt (t = 0,4 sur la case)
+    if (red && c.t <= 0.42) target = Math.min(target, Math.sqrt(2 * 3.2 * Math.max(0, 0.4 - c.t)));
+    // bus : arrêt de 4 s à l'abribus de son côté
+    if (c.kind === 'bus') {
+      const st = busStops.find(b => b.x === c.x && b.y === c.y && b.dir[0] === c.dir[0]);
+      if (st && c.served !== st) {
+        target = Math.min(target, Math.sqrt(2 * 2.5 * Math.max(0, 0.5 - c.t)));
+        if (c.t >= 0.47 && c.v < 0.05) { c.wait = (c.wait || 0) + dt; if (c.wait > 4) { c.served = st; c.wait = 0; } }
+      }
+    }
+    const prevV = c.v;
+    c.v += THREE.MathUtils.clamp(target - c.v, -4.5 * dt, (c.kind === 'bus' ? 0.9 : 1.6) * dt);
+    if (c.v < 0) c.v = 0;
+    c.brake = c.v < prevV - 0.0005 || (target < 0.05 && c.v < 0.1);
+    const before = c.t;
+    c.t += c.v * dt;
+    if (red && before <= 0.42 && c.t > 0.4) c.t = Math.max(before, 0.4);
+    while (c.t >= 1 && c.next) { c.t -= 1; c.x = c.next.x; c.y = c.next.y; c.dir = c.next.dir; c.next = c.kind === 'bus' ? pickNextBus(c) : pickNext(c); }
     const lane = LANE[c.kind] || LANE.car;
     // dans les virages, on glisse doucement d'une voie à l'autre (au lieu de couper en diagonale)
-    // (le tronçon en cours va de la case actuelle vers c.next, dans la direction c.next.dir)
     const nd = c.next ? c.next.dir : c.dir;
-    const k = nd[0] !== c.dir[0] || nd[1] !== c.dir[1] ? Math.min(1, c.t * 2) : 1;
+    const turning = nd[0] !== c.dir[0] || nd[1] !== c.dir[1];
+    const k = turning ? Math.min(1, c.t * 2) : 1;
     const ox = -(c.dir[1] * (1 - k) + nd[1] * k) * lane, oz = (c.dir[0] * (1 - k) + nd[0] * k) * lane;
     const px = c.x + nd[0] * c.t + ox, pz = c.y + nd[1] * c.t + oz;
     c.mesh.position.set(px, 0.005, pz);
     c.mesh.rotation.y = Math.atan2(-(c.dir[1] * (1 - k) + nd[1] * k), c.dir[0] * (1 - k) + nd[0] * k);
+    // feux : phares (la nuit), feux arrière (stop plus forts), clignotant orange avant un virage
+    if (c.kind !== 'bike' && li + 4 <= MAX_VEH * 4) {
+      c.mesh.updateMatrix();
+      const [fx, fz, fy] = VEH[c.type].lights;
+      // clignotant : quand le prochain virage approche (case suivante tourne) ; côté gauche = +z dans le repère du véhicule
+      const turnSoon = turning;
+      const leftTurn = turning && (c.dir[0] * nd[1] - c.dir[1] * nd[0]) < 0;
+      for (const [lx, lz, front] of [[fx, fz, 1], [fx, -fz, 1], [-fx, fz, 0], [-fx, -fz, 0]]) {
+        lo.makeTranslation(lx, fy, lz);
+        lm.multiplyMatrices(c.mesh.matrix, lo);
+        vlights.setMatrixAt(li, lm);
+        let col;
+        const sideLeft = lz > 0;
+        if (turnSoon && blink && sideLeft === leftTurn) col = VL.amber;
+        else if (front) col = night ? VL.head : VL.dayHead;
+        else col = c.brake ? VL.brake : night ? VL.red : VL.off;
+        vlights.setColorAt(li, col);
+        li++;
+      }
+      if (night && pi < MAX_VEH) { lo.makeTranslation(fx + 0.32, 0.012 - 0.005, 0); lm.multiplyMatrices(c.mesh.matrix, lo); vpools.setMatrixAt(pi++, lm); }
+    }
   }
+  vlights.count = li; vpools.count = pi; vpools.visible = pi > 0;
+  vlights.instanceMatrix.needsUpdate = true; if (vlights.instanceColor) vlights.instanceColor.needsUpdate = true;
+  vpools.instanceMatrix.needsUpdate = true;
   for (const c of cars) if (!c.alive) scene.remove(c.mesh);
   for (let i = cars.length - 1; i >= 0; i--) if (!cars[i].alive) cars.splice(i, 1);
   const day = world.hour > 6 && world.hour < 22;
-  const nCar = cars.filter(c => c.kind === 'car').length, nBike = cars.length - nCar;
+  const nCar = cars.filter(c => c.kind === 'car').length, nBike = cars.filter(c => c.kind === 'bike').length, nBus = cars.length - nCar - nBike;
   if (nCar < Math.round((mobile ? 8 : 14) * (day ? 1 : 0.35)) && rnd() < dt * 1.5) spawnCar('car');
   if (world.weather !== 'rain' && world.weather !== 'snow' && nBike < (day ? 6 : 1) && rnd() < dt) spawnCar('bike');
+  // un bus de temps en temps (6h–23h), deux au plus
+  busClock -= dt;
+  if (busClock <= 0 && nBus < 2 && world.hour >= 6 && world.hour < 23) { spawnCar('bus'); busClock = 25 + rnd() * 20; }
 }
 
 // ---------- Véhicules de secours : pompiers, ambulance, police (partent de leur caserne / hôpital / commissariat) ----------
@@ -1551,6 +1706,21 @@ function centerOn(x, z, instant = false) {
 // fait tourner la vue AUTOUR de toi et deux doigts zooment ; déplacer la vue (deux doigts, clic droit) arrête le suivi
 // (🎯 pour le reprendre). Sans suivi : un doigt déplace la carte, deux doigts zooment et tournent.
 let userDrag = null;
+// Caméra vivante : en marchant, elle se rapproche un peu et regarde devant toi ; arrivé·e, elle revient à ton zoom.
+// (jamais juste après que tu as touché la vue toi-même)
+let lastUserCam = -1e9;
+const camWalk = { base: null, idle: 0, ahead: 0, ax: 0, az: 0 };
+const WALK_DIST = mobile ? 10.5 : 12;
+// Repère « je suis ici » : flèche au bord de l'écran quand ton personnage n'est pas visible (toucher = recentrer)
+let findMe = null;
+if (!opts.demo) {
+  findMe = document.createElement('button');
+  findMe.id = 'findme'; findMe.title = tr('Me retrouver');
+  findMe.innerHTML = '<span class="fm-arrow">➤</span><span class="fm-me"></span>';
+  findMe.style.display = 'none';
+  findMe.addEventListener('click', e => { e.stopPropagation(); api.centerOnPlayer(); });
+  document.body.appendChild(findMe);
+}
 function setFollow(v) {
   api.follow = v;
   if (opts.demo) return;
@@ -1562,7 +1732,7 @@ function setFollow(v) {
 }
 setFollow(true);
 onSettings(() => { applyCamSettings(); setFollow(api.follow); });
-controls.addEventListener('start', () => { userDrag = controls.target.clone(); });
+controls.addEventListener('start', () => { userDrag = controls.target.clone(); lastUserCam = performance.now(); camWalk.base = null; });
 controls.addEventListener('end', () => { userDrag = null; });
 controls.addEventListener('change', () => {
   const me = opts.player;
@@ -1758,7 +1928,48 @@ function updateGame(dt) {
   for (const g of Object.values(fires)) for (const c of g.children) { const k = 0.8 + Math.sin(now * 9 + c.userData.phase) * 0.25; c.scale.set(1, k, 1); }
   // la caméra suit ton personnage quand il se déplace (sauf si tu as bougé la vue toi-même)
   const me = opts.player;
-  if (api.follow && me && me.outdoors && !userDrag && Math.hypot(controls.target.x - me.px, controls.target.z - me.py) > 0.03) camGoal.t = new THREE.Vector3(me.px, 0, me.py);
+  const walking = !!(me && me.outdoors && me.path && me.path.length);
+  // regard vers l'avant : la vue se décale doucement dans le sens de la marche
+  const pv = me ? people.get(me.id) : null;
+  if (walking && pv && pv.dir) { const n = Math.hypot(pv.dir[0], pv.dir[1]) || 1; camWalk.ax += (pv.dir[0] / n - camWalk.ax) * Math.min(1, dt * 2); camWalk.az += (pv.dir[1] / n - camWalk.az) * Math.min(1, dt * 2); }
+  camWalk.ahead += ((walking ? 0.9 : 0) - camWalk.ahead) * Math.min(1, dt * 1.5);
+  const gx = me ? me.px + camWalk.ax * camWalk.ahead : 0, gz = me ? me.py + camWalk.az * camWalk.ahead : 0;
+  if (api.follow && me && me.outdoors && !userDrag && Math.hypot(controls.target.x - gx, controls.target.z - gz) > 0.03) camGoal.t = new THREE.Vector3(gx, 0, gz);
+  // zoom doux : un peu plus près en marchant, retour au zoom d'avant une fois arrivé
+  if (api.follow && me && me.outdoors && !userDrag && !interiorOn && performance.now() - lastUserCam > 4000) {
+    const off = camera.position.clone().sub(controls.target), dist = off.length();
+    let want = null;
+    if (walking) { camWalk.idle = 0; if (camWalk.base == null) camWalk.base = dist; if (dist > WALK_DIST) want = WALK_DIST; }
+    else if (camWalk.base != null) { camWalk.idle += dt; if (camWalk.idle > 1.5) { want = camWalk.base; if (Math.abs(dist - want) < 0.05) camWalk.base = null; } }
+    if (want != null && Math.abs(dist - want) > 0.02) { off.setLength(dist + (want - dist) * Math.min(1, dt * 0.9)); camera.position.copy(controls.target).add(off); }
+  }
+  // repère « je suis ici » au bord de l'écran
+  if (findMe) {
+    let show = false;
+    if (me && me.outdoors && !interiorOn) {
+      const sp = project(new THREE.Vector3(me.px, 0.3, me.py));
+      // zone libre de l'écran (sous la barre du haut et la carte d'objectif, à gauche de la colonne d'outils, au-dessus de la barre du bas)
+      // (relue une fois par seconde : pas de mesure du DOM à chaque image)
+      if (!findMe._at || performance.now() - findMe._at > 1000) {
+        findMe._at = performance.now();
+        const qe = document.getElementById('quest'), qb = qe && !qe.classList.contains('hidden') ? qe.getBoundingClientRect().bottom : 60;
+        findMe._top = Math.min(innerHeight * 0.45, Math.max(90, qb + 30));
+      }
+      const L = 40, R = innerWidth - 80, Tp = findMe._top, B = innerHeight - 76;
+      const off = !sp.front || sp.x < L - 30 || sp.x > R + 30 || sp.y < Tp - 40 || sp.y > B + 30;
+      if (off) {
+        show = true;
+        const cx = (L + R) / 2, cy = (Tp + B) / 2;
+        let dx = sp.x - cx, dy = sp.y - cy;
+        if (!sp.front) { dx = -dx; dy = -dy; }
+        const k = Math.min((R - L) / 2 / Math.max(1, Math.abs(dx)), (B - Tp) / 2 / Math.max(1, Math.abs(dy)));
+        const x = cx + dx * k, y = cy + dy * k, ang = Math.atan2(dy, dx);
+        findMe.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+        findMe.firstChild.style.transform = `rotate(${ang.toFixed(2)}rad)`;
+      }
+    }
+    if ((findMe.style.display !== 'none') !== show) findMe.style.display = show ? '' : 'none';
+  }
   applyRotation(dt);
   updateRoute();
   // la caméra glisse vers sa cible
