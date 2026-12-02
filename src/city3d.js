@@ -1085,12 +1085,16 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     solidGeos.push(paint(new THREE.CylinderGeometry(0.07, 0.12, 0.45, 8).translate(x, 0.8, y), 0x9aa58f));
     solidGeos.push(paint(new THREE.SphereGeometry(0.07, 8, 6).translate(x, 1.08, y), 0x9aa58f));
   }
-  if (t.ground === 'gravel' && (x + y * 2) % 5 === 0) lamps.push([x + 0.42, y + 0.42]); // lanternes le long des allées du parc
+  if (t.ground === 'gravel' && (x + y * 2) % 5 === 0) lamps.push([x + 0.42, y + 0.42, ((x * 3 + y) % 4) * Math.PI / 2]); // lanternes le long des allées du parc
   // lampadaires le long des rues (un sur quatre)
   if (t.walk && (t.ground === 'pave' || t.ground === 'cobble') && !t.deco) {
     const side = roadAt(x, y + 1) ? [0, 0.27] : roadAt(x, y - 1) ? [0, -0.27] : roadAt(x + 1, y) ? [0.27, 0] : roadAt(x - 1, y) ? [-0.27, 0] : null;
     const along = side ? (side[1] ? x : y) : 0;
-    if (side && along % 4 === 2) lamps.push([x + side[0], y + side[1]]);
+    // près d'un carrefour (passage piéton ou croisement à une case, diagonales comprises) : pas de lampadaire, l'angle reste dégagé
+    let corner = false;
+    for (let oy = -1; oy <= 1 && !corner; oy++) for (let ox = -1; ox <= 1; ox++) { const n = T(x + ox, y + oy); if (n && n.ground === 'road' && (n.crossing || jset0.has(`${x + ox},${y + oy}`))) { corner = true; break; } }
+    // mât en retrait du trottoir (0,13 au lieu de 0,27), crosse et tête LED au-dessus du bord de la chaussée
+    if (side && along % 4 === 2 && !corner) lamps.push([x + side[0] * 0.48, y + side[1] * 0.48, Math.atan2(-side[1], side[0])]);
     // poubelles de rue (mêmes places que la vue 2D : on peut les toucher)
     else if (side && t.ground === 'pave' && along % 8 === 5) {
       const bx = x + side[0] * 0.85, bz = y + side[1] * 0.85;
@@ -1142,11 +1146,16 @@ trees.forEach(([x, y, s], i) => {
 });
 for (const im of [trunks, leaves]) { im.castShadow = true; im.receiveShadow = true; scene.add(im); }
 // Lampadaires (instanciés) : mât + lanterne qui s'allume la nuit
-const poleGeo = new THREE.CylinderGeometry(0.02, 0.03, 0.85, 6).translate(0, 0.5, 0);
-const headGeo = new THREE.SphereGeometry(0.06, 8, 6).translate(0, 0.95, 0);
+const poleGeo = mergeGeometries([
+  new THREE.CylinderGeometry(0.016, 0.026, 0.98, 6).translate(0, 0.57, 0),   // mât
+  new THREE.CylinderGeometry(0.035, 0.04, 0.08, 6).translate(0, 0.12, 0),    // pied
+  new THREE.BoxGeometry(0.2, 0.018, 0.022).translate(0.1, 1.05, 0),          // crosse (vers la rue, axe +x)
+  new THREE.BoxGeometry(0.03, 0.05, 0.03).translate(0.0, 1.04, 0),           // coude
+].map(g => g.index ? g.toNonIndexed() : g));
+const headGeo = new THREE.BoxGeometry(0.17, 0.022, 0.075).translate(0.2, 1.03, 0); // tête LED plate
 const poles = new THREE.InstancedMesh(poleGeo, new THREE.MeshStandardMaterial({ color: 0x2c2f38, roughness: 0.5, metalness: 0.4 }), lamps.length);
 const heads = new THREE.InstancedMesh(headGeo, mats.bulb, lamps.length);
-lamps.forEach(([x, y], i) => { m4.makeTranslation(x, 0, y); poles.setMatrixAt(i, m4); heads.setMatrixAt(i, m4); });
+lamps.forEach(([x, y, ang = 0], i) => { q.setFromEuler(new THREE.Euler(0, ang, 0)); m4.compose(v3.set(x, 0, y), q, new THREE.Vector3(1, 1, 1)); poles.setMatrixAt(i, m4); heads.setMatrixAt(i, m4); });
 poles.castShadow = true; scene.add(poles, heads);
 
 // Plaques d'égout sur la chaussée, grilles d'évacuation le long du trottoir
@@ -1165,6 +1174,41 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     solidGeos.push(paint(alongX ? box(0.14, 0.005, 0.05, x + 0.2, 0.006, y + o) : box(0.05, 0.005, 0.14, x + o, 0.006, y + 0.2), 0x2b2d33));
   }
 }
+// Bouts de passages piétons : bande podotactile jaune sur le trottoir, encadrée de deux potelets
+const SW = 0.08; // dessus du trottoir
+const onWalk = (px, pz) => {
+  const tx = Math.round(px), ty = Math.round(pz), t = T(tx, ty);
+  if (!t || t.ground === 'road' || t.building != null || t.ground === 'water') return false;
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (roadAt(tx + dx, ty + dy) && (dx ? Math.abs(px - (tx + dx * 0.5)) : Math.abs(pz - (ty + dy * 0.5))) < RW + 0.05) return false;
+  return true;
+};
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  const t = T(x, y);
+  if (!t || t.ground !== 'road' || !t.crossing) continue;
+  const alongX = roadAt(x + 1, y) || roadAt(x - 1, y); // sens de la rue ; les piétons traversent dans l'autre sens
+  for (const sgn of [1, -1]) {
+    const nx = alongX ? x : x + sgn, ny = alongX ? y + sgn : y, n = T(nx, ny);
+    if (!n || n.ground === 'road' || n.building != null || n.ground === 'water') continue;
+    const e = 0.5 + RW + 0.075; // juste après la bordure
+    const cx = alongX ? x : x + sgn * e, cz = alongX ? y + sgn * e : y;
+    if (!onWalk(cx, cz)) continue;
+    // bande raccourcie si un bout touche la chaussée de la rue qui croise
+    let a0 = -0.3, a1 = 0.3;
+    while (a0 < 0 && !onWalk(alongX ? cx + a0 : cx, alongX ? cz : cz + a0)) a0 += 0.05;
+    while (a1 > 0 && !onWalk(alongX ? cx + a1 : cx, alongX ? cz : cz + a1)) a1 -= 0.05;
+    const len = a1 - a0, mid = (a0 + a1) / 2;
+    if (len > 0.2) {
+      solidGeos.push(paint(alongX ? box(len, 0.008, 0.11, cx + mid, SW, cz) : box(0.11, 0.008, len, cx, SW, cz + mid), 0xe7c64a));
+      if (!LITE) for (let k = a0 + 0.06; k < a1 - 0.03; k += 0.1) solidGeos.push(paint(alongX ? box(0.012, 0.012, 0.09, cx + k, SW, cz) : box(0.09, 0.012, 0.012, cx, SW, cz + k), 0xd4ad2c)); // stries
+    }
+    for (const o of [a0 - 0.1, a1 + 0.1]) {
+      const bx = alongX ? cx + o : cx, bz = alongX ? cz : cz + o;
+      if (!onWalk(bx, bz)) continue; // jamais sur la chaussée
+      solidGeos.push(paint(new THREE.CylinderGeometry(0.022, 0.026, 0.2, 6).translate(bx, SW + 0.1, bz), 0x2b2e35));
+      solidGeos.push(paint(new THREE.CylinderGeometry(0.026, 0.026, 0.02, 6).translate(bx, SW + 0.2, bz), 0xb9bec6));
+    }
+  }
+}
 // Feux tricolores aux carrefours (3 lampes par poteau, couleur mise à jour selon sim/traffic.js)
 const lightPoles = [];
 // toutes les lampes en UN seul objet instancié (avant : 3 objets par poteau = des dizaines d'appels de dessin)
@@ -1176,7 +1220,7 @@ for (const j of map.junctions) {
   for (const [dx, dy] of [[-1, -1], [1, 1], [1, -1], [-1, 1]]) {
     const t = T(j.x + dx, j.y + dy);
     if (!t || t.ground === 'road' || t.building != null || t.ground === 'water') continue;
-    const px = j.x + dx * 0.76, pz = j.y + dy * 0.76;
+    const px = j.x + dx * 0.85, pz = j.y + dy * 0.85;
     solidGeos.push(paint(box(0.04, 0.8, 0.04, px, 0.08, pz), 0x2c2f38));
     solidGeos.push(paint(box(0.1, 0.3, 0.1, px, 0.75, pz), 0x23252c));
     const lp = { j, axis: dx === dy ? 'x' : 'y', meshes: {} };
@@ -1344,11 +1388,27 @@ const busStops = [];
     const cx = st.sx, cz = st.sy - st.side * 0.08, back = cz + st.side * 0.14; // la rue est du côté -side
     sg.push(paint(box(0.78, 0.025, 0.34, cx, 0.6, cz + st.side * 0.02), 0xdfe3e8));            // toit
     sg.push(paint(box(0.74, 0.42, 0.02, cx, 0.16, back), 0xa9c7d6));                          // paroi vitrée du fond
-    for (const ex of [-0.37, 0.37]) sg.push(paint(box(0.025, 0.46, 0.025, cx + ex, 0.14, back), 0x5b6270)); // montants
+    for (const ex of [-0.37, 0.37]) sg.push(paint(box(0.025, 0.52, 0.025, cx + ex, 0.08, back), 0x5b6270)); // montants
     sg.push(paint(box(0.02, 0.4, 0.26, cx + 0.37, 0.18, cz + st.side * 0.02), 0x7b5cf0));       // panneau d'affichage coloré
     sg.push(paint(box(0.44, 0.03, 0.1, cx - 0.06, 0.24, back - st.side * 0.07), 0x8d6a4a));     // banc
+    for (const lx of [-0.24, 0.12]) sg.push(paint(box(0.025, 0.16, 0.08, cx + lx, 0.08, back - st.side * 0.07), 0x5b6270)); // pieds du banc
     sg.push(paint(box(0.02, 0.62, 0.02, cx - 0.48, 0.08, cz - st.side * 0.1), 0x5b6270));       // poteau d'arrêt
     sg.push(paint(box(0.04, 0.12, 0.14, cx - 0.48, 0.66, cz - st.side * 0.1), 0x2f9e5f));       // panneau BUS
+  }
+  // vélos en libre-service : borne + 4 bornettes avec leurs vélos, sur le trottoir à côté de l'abribus
+  for (const st of busStops) {
+    let vx = null;
+    for (const dx of [2, 3, -2, -3]) { const t = T(st.sx + dx, st.sy); if (t && !t.deco && t.building == null && t.ground !== 'road' && t.ground !== 'water') { vx = st.sx + dx; break; } }
+    if (vx == null) continue;
+    const cz = st.sy + st.side * 0.1;
+    sg.push(paint(box(0.86, 0.015, 0.36, vx, 0.08, cz), 0x9aa0a8));                                 // dalle
+    sg.push(paint(box(0.08, 0.4, 0.06, vx - 0.46, 0.08, cz), 0x8e9aa6), paint(box(0.06, 0.08, 0.065, vx - 0.46, 0.36, cz), 0x3f9a5c)); // borne + écran
+    for (let k = 0; k < 4; k++) {
+      const bx = vx - 0.3 + k * 0.2;
+      sg.push(paint(box(0.03, 0.14, 0.03, bx, 0.08, cz + st.side * 0.15), 0x5b6270));               // bornette
+      const bg = bikeGeo(null, 'z').clone(); paint(bg, 0x7fa86a);
+      sg.push(bg.translate(bx, 0.09, cz));
+    }
   }
   if (sg.length) add(sg, mats.solid);
 }
