@@ -836,7 +836,11 @@ function building(r, type, seed, bid = null, floorsOverride = null, styleOverrid
     const n = 1 + (seed % 2);
     for (let k = 0; k < n; k++) {
       const cx = x - w / 2 + 0.3 + ((seed * 7 + k * 3) % 10) / 10 * (w - 0.6);
-      solidGeos.push(paint(box(0.12, 0.28, 0.2, cx, y + roofH - 0.05, z + (k ? 0.15 : -0.15)), 0xb5654a, 0x8a4a36));
+      // souche de cheminée parisienne : fine, chapeau de pierre, pots en terre cuite
+      const cz = z + (k ? 0.15 : -0.15), top = y + roofH - 0.05 + 0.22;
+      solidGeos.push(paint(box(0.08, 0.22, 0.17, cx, y + roofH - 0.05, cz), 0xc77b5c, 0xb5654a));
+      solidGeos.push(paint(box(0.1, 0.02, 0.19, cx, top, cz), 0xe4ddd0));
+      if (!LITE) for (const pz of [-0.045, 0.045]) solidGeos.push(paint(new THREE.CylinderGeometry(0.016, 0.02, 0.05, 6).translate(cx, top + 0.045, cz + pz), 0xb5583f));
     }
   }
   // Toits habités : antennes, paraboles, aérations (immeubles ordinaires ; une sur deux au téléphone)
@@ -1044,6 +1048,12 @@ add(roofGeos, mats.roof);
 const trees = [];
 const binSpots = []; // poubelles de rue (pour les sacs qui débordent)
 const lamps = [];
+// Fontaines animées : jet, voile d'eau qui retombe, ronds dans l'eau
+const fountains = [];
+const JET_MAT = new THREE.MeshBasicMaterial({ color: 0xeaf6ff, transparent: true, opacity: 0.75, depthWrite: false });
+const VEIL_MAT = new THREE.MeshBasicMaterial({ color: 0xd8efff, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide });
+const RING_GEO = new THREE.RingGeometry(0.16, 0.19, 24);
+const RING_MAT = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, depthWrite: false });
 for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
   const t = T(x, y);
   if (t.deco === 'tree') trees.push([x, y, 1]);
@@ -1052,6 +1062,15 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     solidGeos.push(paint(new THREE.CylinderGeometry(0.46, 0.5, 0.18, 20).translate(x, 0.19, y), 0xcfc6b4));
     solidGeos.push(paint(new THREE.CylinderGeometry(0.08, 0.1, 0.45, 10).translate(x, 0.4, y), 0xcfc6b4));
     const pool = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.02, 20).translate(x, 0.29, y), mats.water); scene.add(pool);
+    // vasque haute + jet d'eau et ronds dans l'eau (animés dans updateAlive)
+    solidGeos.push(paint(new THREE.CylinderGeometry(0.17, 0.08, 0.06, 14).translate(x, 0.64, y), 0xcfc6b4));
+    const jet = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.03, 0.26, 8, 1, true).translate(0, 0.13, 0), JET_MAT);
+    jet.position.set(x, 0.66, y);
+    const veil = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.3, 0.33, 16, 1, true).translate(0, -0.165, 0), VEIL_MAT);
+    veil.position.set(x, 0.64, y);
+    const rings = [0, 1].map(k => { const r = new THREE.Mesh(RING_GEO, RING_MAT.clone()); r.rotation.x = -Math.PI / 2; r.position.set(x, 0.305, y); r.userData.k = k; return r; });
+    for (const o of [jet, veil, ...rings]) { o.userData.noTap = true; scene.add(o); }
+    fountains.push({ jet, veil, rings });
   }
   if (t.deco === 'statue') {
     solidGeos.push(paint(box(0.4, 0.5, 0.4, x, 0.08, y), 0xe7e0d2));
@@ -1092,9 +1111,17 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
 }
 // Arbres : tronc + feuillage facetté (instanciés : 2 appels de dessin pour tous les arbres)
 const trunkGeo = new THREE.CylinderGeometry(0.035, 0.05, 0.4, 6).translate(0, 0.2, 0);
-const leafGeo = new THREE.IcosahedronGeometry(0.32, 1).translate(0, 0.62, 0);
+// Feuillage touffu : 3 boules lisses fusionnées, plus sombres en dessous (volume, ombre propre du houppier)
+const leafGeo = (() => {
+  const parts = [[0.27, 0, 0.6, 0], [0.2, 0.15, 0.72, 0.06], [0.19, -0.12, 0.7, -0.08]].map(([r, ox, oy, oz]) => new THREE.SphereGeometry(r, 8, 5).translate(ox, oy, oz));
+  const g = mergeGeometries(parts);
+  const pos = g.attributes.position, col = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) { const k = THREE.MathUtils.clamp(0.62 + (pos.getY(i) - 0.38) * 0.75, 0.62, 1); col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = k; }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+})();
 const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x7a4b2a, roughness: 0.9 }), trees.length);
-const leaves = new THREE.InstancedMesh(leafGeo, new THREE.MeshStandardMaterial({ roughness: 0.8, flatShading: true }), trees.length);
+const leaves = new THREE.InstancedMesh(leafGeo, new THREE.MeshStandardMaterial({ roughness: 0.85, vertexColors: true }), trees.length);
 const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v3 = new THREE.Vector3();
 const LEAF = [0x4caf50, 0x5cb85c, 0x3f9a4a, 0x6cc070, 0xe98fb5];
 const treeRnd = trees.map(() => rnd());
@@ -1116,11 +1143,11 @@ poles.castShadow = true; scene.add(poles, heads);
 
 // Feux tricolores aux carrefours (3 lampes par poteau, couleur mise à jour selon sim/traffic.js)
 const lightPoles = [];
-const LAMP_OFF = new THREE.MeshStandardMaterial({ color: 0x30333b, roughness: 0.4 });
-const LAMP_ON = { r: new THREE.MeshStandardMaterial({ color: 0xff3b30, emissive: 0xff3b30, emissiveIntensity: 2 }),
-  a: new THREE.MeshStandardMaterial({ color: 0xffb020, emissive: 0xffb020, emissiveIntensity: 2 }),
-  g: new THREE.MeshStandardMaterial({ color: 0x34d058, emissive: 0x34d058, emissiveIntensity: 2 }) };
+// toutes les lampes en UN seul objet instancié (avant : 3 objets par poteau = des dizaines d'appels de dessin)
+const LAMP_OFF = C(0x30333b);
+const LAMP_ON = { r: C(0xff3b30).multiplyScalar(2.2), a: C(0xffb020).multiplyScalar(2.2), g: C(0x34d058).multiplyScalar(2.2) }; // > 1 : lumineux (halo sur PC)
 const lampGeo = new THREE.SphereGeometry(0.035, 8, 6);
+const bulbPos = [];
 for (const j of map.junctions) {
   for (const [dx, dy] of [[-1, -1], [1, 1], [1, -1], [-1, 1]]) {
     const t = T(j.x + dx, j.y + dy);
@@ -1130,11 +1157,15 @@ for (const j of map.junctions) {
     solidGeos.push(paint(box(0.1, 0.3, 0.1, px, 0.75, pz), 0x23252c));
     const lp = { j, axis: dx === dy ? 'x' : 'y', meshes: {} };
     [['r', 0.98], ['a', 0.9], ['g', 0.82]].forEach(([k, yy]) => {
-      const m = new THREE.Mesh(lampGeo, LAMP_OFF); m.position.set(px - dx * 0.05, yy, pz - dy * 0.05); scene.add(m); lp.meshes[k] = m;
+      lp.meshes[k] = bulbPos.length; bulbPos.push([px - dx * 0.05, yy, pz - dy * 0.05]);
     });
     lightPoles.push(lp);
   }
 }
+const bulbs = new THREE.InstancedMesh(lampGeo, new THREE.MeshBasicMaterial({ toneMapped: false }), Math.max(1, bulbPos.length));
+bulbs.count = bulbPos.length;
+bulbPos.forEach(([x, y, z], i) => { m4.makeTranslation(x, y, z); bulbs.setMatrixAt(i, m4); bulbs.setColorAt(i, LAMP_OFF); });
+bulbs.userData.noTap = true; scene.add(bulbs);
 add(solidGeos, mats.solid);
 
 // ---------- Habitants (la vraie simulation) ----------
@@ -1496,7 +1527,8 @@ function updateLights() {
     const c = ph.green !== lp.axis ? 'r' : ph.amber ? 'a' : 'g';
     if (lp.state === c) continue;
     lp.state = c;
-    for (const k of ['r', 'a', 'g']) lp.meshes[k].material = k === c ? LAMP_ON[k] : LAMP_OFF;
+    for (const k of ['r', 'a', 'g']) bulbs.setColorAt(lp.meshes[k], k === c ? LAMP_ON[k] : LAMP_OFF);
+    if (bulbs.instanceColor) bulbs.instanceColor.needsUpdate = true;
   }
 }
 
@@ -2114,6 +2146,19 @@ function updateFireworks(dt) {
 }
 
 function updateAlive(dt) {
+  // fontaines : le jet palpite, les ronds s'élargissent et s'effacent (gelées l'hiver : pas d'eau)
+  if (fountains.length) {
+    const tt = performance.now() / 1000, frozen = world.season === 'hiver';
+    for (const f of fountains) {
+      f.jet.visible = f.veil.visible = !frozen;
+      f.jet.scale.y = 1 + Math.sin(tt * 7) * 0.08 + Math.sin(tt * 13) * 0.04;
+      for (const r of f.rings) {
+        r.visible = !frozen;
+        const ph = (tt * 0.6 + r.userData.k * 0.5) % 1;
+        r.scale.setScalar(1 + ph * 1.1); r.material.opacity = 0.45 * (1 - ph);
+      }
+    }
+  }
   const rate = opts.demo ? speed : (world.paused ? 0 : (world.speed || 1));
   updateWalkers(dt, rate);
   updateFireworks(dt);
