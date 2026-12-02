@@ -13,7 +13,7 @@ import { credit } from './budget.js';
 import { isPolice, onDuty } from './safety.js';
 
 export const MIN_PER_SEC = 1;    // minutes de jeu par seconde réelle (vitesse x1) : une journée ≈ 24 min
-const WALK = 1.1;                // cases parcourues par minute de jeu, à pied (vélo ×2,1, voiture ×3,8 sur la chaussée)
+export const WALK = 0.8;         // cases parcourues par minute de jeu, à pied (vélo ×2,1, voiture ×3,8 sur la chaussée) — plus lent qu'avant : le véhicule compte
 const DEFAULT_SKIP = 10;         // accélération quand le joueur est occupé (sauf si l'action en précise une)
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));

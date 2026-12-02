@@ -19,7 +19,9 @@ import { GUIDE } from './guide.js';
 import { icon } from './icons.js';
 import { settings, setSetting, onSettings } from './settings.js';
 import { isPolice, jailed } from './sim/safety.js';
-import { SEASON_INFO } from './sim/world.js';
+import { SEASON_INFO, WALK } from './sim/world.js';
+import { findPath } from './sim/pathfinding.js';
+import { vehicleOf } from './sim/catalog.js';
 import { cityPulse } from './city/common.js';
 import { TUTORIAL, TUT_REWARD, TUT_FINAL, DREAMS, tutStep, tutReady, dreamClaimable, nextDream, DAILY, DAILY_REWARD, DAILY_BONUS, dailyFor, levelOf, LEVELS, LEVEL_TITLES } from './sim/goals.js';
 import { TAX_POLICIES, AID_POLICIES, CAMPAIGN_FEE, PROJECTS } from './sim/gov.js';
@@ -638,12 +640,38 @@ export class UI {
   }
 
   // Fiche vue de dehors : « Y aller » tout en haut, avec le temps de marche
+  // Trajet réel jusqu'à la porte (même calcul de chemin que les déplacements) : distance et temps selon le moyen
+  // (1 case ≈ 15 m ; à pied WALK case / min ; en véhicule : vraie vitesse sur la chaussée ou la piste, au pas ailleurs)
+  travelTo(b) {
+    const p = this.player, w = this.world;
+    const key = `${b.id}|${Math.round(p.px)},${Math.round(p.py)}|${p.vehicle || ''}`;
+    if (this.travelKey === key) return this.travelVal;
+    const goal = new Set(b.entrances.map(e => `${e.x},${e.y}`));
+    const isGoal = (x, y) => goal.has(`${x},${y}`);
+    const foot = findPath(w.map, { x: p.px, y: p.py }, isGoal, 'walk');
+    const tiles = foot ? foot.path.length : Math.min(...b.entrances.map(e => Math.abs(e.x - p.px) + Math.abs(e.y - p.py)));
+    const res = { meters: Math.round(tiles * 15 / 10) * 10, walk: Math.max(1, Math.round(tiles * 1.1 / WALK)), veh: null }; // (+10 % : attente aux feux)
+    const it = vehicleOf(p);
+    if (it && it.vehicle) {
+      const mode = it.vehicle.mode || 'bike', sp = it.vehicle.speed;
+      const r = findPath(w.map, { x: p.px, y: p.py }, isGoal, mode);
+      if (r) {
+        let min = 0;
+        for (const n of r.path) { const tl = w.map.tiles[n.y][n.x]; const road = tl && tl.ground === 'road'; min += 1 / (WALK * (road ? sp : mode === 'bike' ? Math.min(sp, 1.35) : 1)); }
+        res.veh = { icon: it.icon, min: Math.max(1, Math.round(min)) };
+      }
+    }
+    this.travelKey = key; this.travelVal = res;
+    return res;
+  }
   goBarHTML(b) {
     const p = this.player;
     const dist = Math.min(...b.entrances.map(e => Math.abs(e.x - p.px) + Math.abs(e.y - p.py)));
-    const mins = Math.max(1, Math.round(dist / 1.1));
+    const tr = this.travelTo(b);
     const label = b.type === 'home' && b.id !== p.home ? t('Y aller') : dist < 1.5 ? t('Entrer') : t('Y aller');
-    return `<div class="gobar"><span>🚶 ${L(`${mins} min à pied`, `${mins} min walk`)}</span><button class="go" data-goplace>${label} ➜</button></div>`;
+    const dm = tr.meters >= 1000 ? `${(tr.meters / 1000).toFixed(1).replace('.', ',')} km` : `${tr.meters} m`;
+    const veh = tr.veh ? ` · ${tr.veh.icon} ${tr.veh.min} min` : '';
+    return `<div class="gobar"><span>📍 ${dm} · 🚶 ${tr.walk} min${veh}</span><button class="go" data-goplace>${label} ➜</button></div>`;
   }
 
   // Petite fiche d'un lieu vu de l'intérieur : l'emploi et qui travaille ici
@@ -982,7 +1010,7 @@ export class UI {
 
   mapHTML() {
     const p = this.player, w = this.world;
-    const walk = b => Math.max(1, Math.round(Math.min(...b.entrances.map(e => Math.abs(e.x - p.px) + Math.abs(e.y - p.py))) / 1.1)); // (minutes à pied)
+    const walk = b => Math.max(1, Math.round(Math.min(...b.entrances.map(e => Math.abs(e.x - p.px) + Math.abs(e.y - p.py))) * 1.25 / WALK)); // (minutes à pied, détours compris)
     const GROUPS = [['☕ Manger et boire', ['cafe', 'bakery']], ['🛍️ Boutiques et sport', ['shop', 'fashion', 'garage', 'gym']],
       ['💼 Travail', ['office']], ['🏛️ Services', ['cityhall', 'court', 'bank', 'police', 'hospital', 'firestation', 'school', 'prison', 'metro']], ['🏠 Logements', ['home']]];
     const status = b => {

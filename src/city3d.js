@@ -1100,7 +1100,13 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     solidGeos.push(paint(new THREE.CylinderGeometry(0.07, 0.12, 0.45, 8).translate(x, 0.8, y), 0x9aa58f));
     solidGeos.push(paint(new THREE.SphereGeometry(0.07, 8, 6).translate(x, 1.08, y), 0x9aa58f));
   }
-  if (t.ground === 'gravel' && (x + y * 2) % 5 === 0) lamps.push([x + 0.42, y + 0.42, ((x * 3 + y) % 4) * Math.PI / 2]); // lanternes le long des allées du parc
+  if (t.ground === 'gravel' && (x + y * 2) % 5 === 0) { // lanternes le long des allées du parc, dans un coin bordé de pelouse (pas sur le chemin)
+    const path = (xx, yy) => { const n = T(xx, yy); return !n || n.ground === 'gravel' || n.ground === 'road' || n.ground === 'pave' || n.ground === 'cobble' || n.deco; };
+    for (const [sx, sy] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+      if (path(x + sx, y) || path(x, y + sy) || path(x + sx, y + sy)) continue;
+      lamps.push([x + sx * 0.44, y + sy * 0.44, Math.atan2(sy, -sx)]); break;
+    }
+  }
   // lampadaires le long des rues (un sur quatre)
   if (t.walk && (t.ground === 'pave' || t.ground === 'cobble') && !t.deco) {
     const side = roadAt(x, y + 1) ? [0, 0.27] : roadAt(x, y - 1) ? [0, -0.27] : roadAt(x + 1, y) ? [0.27, 0] : roadAt(x - 1, y) ? [-0.27, 0] : null;
@@ -1109,7 +1115,7 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     let corner = false;
     for (let oy = -1; oy <= 1 && !corner; oy++) for (let ox = -1; ox <= 1; ox++) { const n = T(x + ox, y + oy); if (n && n.ground === 'road' && (n.crossing || jset0.has(`${x + ox},${y + oy}`))) { corner = true; break; } }
     // mât en retrait du trottoir (0,13 au lieu de 0,27), crosse et tête LED au-dessus du bord de la chaussée
-    if (side && along % 4 === 2 && !corner) lamps.push([x + side[0] * 0.48, y + side[1] * 0.48, Math.atan2(-side[1], side[0])]);
+    if (side && along % 4 === 2 && !corner) lamps.push([x + side[0] * 1.04, y + side[1] * 1.04, Math.atan2(-side[1], side[0])]);
     // poubelles de rue (mêmes places que la vue 2D : on peut les toucher)
     else if (side && t.ground === 'pave' && along % 8 === 5) {
       const bx = x + side[0] * 0.85, bz = y + side[1] * 0.85;
@@ -1443,7 +1449,18 @@ function bikeGeo(shirt, along = 'x') {
   if (along === 'z') g.rotateY(-Math.PI / 2);
   return g;
 }
-const riderGeos = [0xd8504d, 0x4bbf8b, 0xf2c94c, 0x9b6ee8].map(c => bikeGeo(c));
+// Cycliste de décor : vélo + un vrai personnage assis (figure3d, comme les habitants), construit à la demande et gardé
+const riderCache = [];
+const clean = g => { const n = g.index ? g.toNonIndexed() : g.clone(); for (const k of Object.keys(n.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'color') n.deleteAttribute(k); return n; };
+function riderGeo() {
+  if (riderCache.length < 6) {
+    const look = WALKER_LOOKS[riderCache.length * 2 % WALKER_LOOKS.length];
+    const fig = clean(figurePose(look, 'sit')).scale(FIG_H, FIG_H, FIG_H).rotateY(Math.PI / 2).translate(0, 0.045, 0);
+    riderCache.push(mergeGeometries([clean(bikeGeo(null)), fig]));
+    return riderCache[riderCache.length - 1];
+  }
+  return riderCache[Math.floor(rnd() * riderCache.length)];
+}
 const cars = [];
 function pickNext(c) {
   const [dx, dy] = c.dir;
@@ -1490,9 +1507,9 @@ function spawnCar(kind = 'car') {
   const def = VEH[type];
   // vélo : un objet à lui ; voiture / camionnette / taxi / bus : une instance de l'objet de son type (mesh = simple repère, hors scène)
   let mesh, color = WHITE;
-  if (kind === 'bike') { mesh = new THREE.Mesh(riderGeos[Math.floor(rnd() * riderGeos.length)], mats.solid); scene.add(mesh); }
+  if (kind === 'bike') { mesh = new THREE.Mesh(riderGeo(), FIGURE_MAT); scene.add(mesh); }
   else { mesh = new THREE.Object3D(); mesh.matrixAutoUpdate = false; if (type !== 'bus') color = C(def.colors[Math.floor(rnd() * def.colors.length)]); }
-  const speed = kind === 'bike' ? 0.9 + rnd() * 0.4 : kind === 'bus' ? 1.5 : type === 'van' ? 1.8 + rnd() * 0.5 : 2.0 + rnd();
+  const speed = kind === 'bike' ? 1.5 + rnd() * 0.5 : kind === 'bus' ? 1.5 : type === 'van' ? 1.8 + rnd() * 0.5 : 2.0 + rnd();
   const c = { kind, type, mesh, color, x: gt.x, y: gt.y, dir: gt.dir, t: 0, v: speed * 0.7, speed, len: kind === 'bike' ? 0.3 : def.len, alive: true, brake: false, served: null };
   c.next = pickNext(c);
   cars.push(c);
@@ -1524,6 +1541,20 @@ function updateCars(dt) {
       const side = Math.abs((o.x - c.x) * c.dir[1] - (o.y - c.y) * c.dir[0]);
       if (ax > 0 && side < 0.3) { const g = ax - (o.len + c.len) / 2; if (g < gap) { gap = g; leadV = o.v; } }
     }
+    // cône de sécurité : un véhicule (n'importe quel sens) juste devant, sur notre trajectoire → on attend
+    // (au bout de 3 s d'attente, on repart doucement : pas de blocage éternel à deux dans un carrefour)
+    if (c.hx != null && cat === 'motor' && (c.coneWait || 0) < 3) for (const o of cars) {
+      if (o === c || !o.alive || o.kind === 'bike' || o.px == null) continue;
+      const dx = o.px - c.px, dz = o.pz - c.pz, along = dx * c.hx + dz * c.hz, lat = Math.abs(dx * c.hz - dz * c.hx);
+      if (along > 0 && along < (c.len + o.len) / 2 + 0.22 && lat < 0.3) { gap = Math.min(gap, 0); break; }
+    }
+    // carrefour : on n'y entre pas s'il est déjà occupé par un véhicule d'une autre direction
+    if (cat === 'motor' && c.next && jset.has(`${c.next.x},${c.next.y}`) && !jset.has(`${c.x},${c.y}`) && c.t > 0.25) {
+      for (const o of cars) {
+        if (o === c || !o.alive || o.kind === 'bike' || o.px == null || (o.dir[0] === c.dir[0] && o.dir[1] === c.dir[1])) continue;
+        if (Math.abs(o.px - c.next.x) < 0.7 && Math.abs(o.pz - c.next.y) < 0.7) { gap = Math.min(gap, 0); break; }
+      }
+    }
     let target = c.speed;
     if (gap < 0.18) target = 0; else if (gap < 0.7) target = Math.min(target, leadV + (gap - 0.18) * 1.5);
     // freinage progressif jusqu'à la ligne d'arrêt (t = 0,4 sur la case)
@@ -1553,6 +1584,8 @@ function updateCars(dt) {
     const px = c.x + nd[0] * c.t + ox, pz = c.y + nd[1] * c.t + oz;
     c.mesh.position.set(px, 0.005, pz);
     c.mesh.rotation.y = Math.atan2(-(c.dir[1] * (1 - k) + nd[1] * k), c.dir[0] * (1 - k) + nd[0] * k);
+    c.px = px; c.pz = pz; c.hx = Math.cos(c.mesh.rotation.y); c.hz = -Math.sin(c.mesh.rotation.y);
+    c.coneWait = target === 0 && c.v < 0.02 && !red ? (c.coneWait || 0) + dt : 0; if (c.coneWait > 4) c.coneWait = 0;
     if (c.kind !== 'bike') { c.mesh.updateMatrix(); const im = VI[c.type]; if (im.count < MAX_VEH) { im.setMatrixAt(im.count, c.mesh.matrix); im.setColorAt(im.count, c.color); im.count++; } }
     // feux : phares (la nuit), feux arrière (stop plus forts), clignotant orange avant un virage
     if (c.kind !== 'bike' && li + 4 <= MAX_VEH * 4) {
@@ -2259,7 +2292,7 @@ function spawnWalker() {
   const mesh = new THREE.Mesh(figurePose(look), FIGURE_MAT);
   mesh.scale.setScalar(FIG_H); mesh.userData.noTap = true;
   mesh.position.set(g.x, 0.08, g.y); scene.add(mesh);
-  walkers.push({ mesh, look, x: g.x, y: g.y, path, speed: 1.0 + Math.random() * 0.4, ph: Math.random() * 6 });
+  walkers.push({ mesh, look, x: g.x, y: g.y, path, speed: 0.75 + Math.random() * 0.3, ph: Math.random() * 6 });
 }
 function updateWalkers(dt, gameRate) {
   const pulse = cityPulse(world.hour) * (world.weather === 'rain' || world.weather === 'snow' ? 0.4 : 1);
