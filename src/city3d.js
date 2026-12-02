@@ -512,20 +512,32 @@ function rects(tiles) {
 }
 
 // ---------- Bâtiments reconnaissables au premier coup d'œil (enseignes, colonnes, croix, camion…) ----------
-const signCache = {};
-function signMat(text, bg, fg = '#ffffff') {
+// Enseignes : toutes dessinées sur UNE texture (atlas de cases 512×128) et fusionnées en UN objet
+// (avant : une texture et un appel de dessin par enseigne)
+const SIGN_CV = document.createElement('canvas'); SIGN_CV.width = 1024; SIGN_CV.height = 1024; // 2 × 8 cases = 16 enseignes (autant que SIGNS)
+const signCells = {}; let signN = 0;
+const signGeos = [];
+function signCell(text, bg, fg = '#ffffff') {
   const k = text + bg + fg;
-  if (signCache[k]) return signCache[k];
-  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 128;
-  const g = cv.getContext('2d');
+  if (signCells[k]) return signCells[k];
+  const i = signN++, cx = (i % 2) * 512, cy = Math.floor(i / 2) * 128;
+  const g = SIGN_CV.getContext('2d');
+  g.save(); g.translate(cx, cy);
   g.fillStyle = bg; g.fillRect(0, 0, 512, 128);
   g.strokeStyle = 'rgba(255,255,255,0.4)'; g.lineWidth = 6; g.strokeRect(8, 8, 496, 112);
   g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
   let size = 70; g.font = `800 ${size}px system-ui, sans-serif`;
   while (g.measureText(text).width > 460 && size > 30) { size -= 4; g.font = `800 ${size}px system-ui, sans-serif`; }
   g.fillText(text, 256, 68);
-  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
-  return (signCache[k] = new THREE.MeshBasicMaterial({ map: t, toneMapped: false }));
+  g.restore();
+  const W2 = SIGN_CV.width, H2 = SIGN_CV.height, pad = 3; // marge : pas de bavure de la case voisine
+  return (signCells[k] = [(cx + pad) / W2, 1 - (cy + 128 - pad) / H2, (cx + 512 - pad) / W2, 1 - (cy + pad) / H2]);
+}
+// panneau plat (largeur w, hauteur h) avec une case de l'atlas, posé à (x, y, z) et tourné de rotY
+function signPlane(w, h, cell, x, y, z, rotY) {
+  const g = new THREE.PlaneGeometry(w, h), uv = g.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, cell[0] + uv.getX(i) * (cell[2] - cell[0]), cell[1] + uv.getY(i) * (cell[3] - cell[1]));
+  signGeos.push(g.rotateY(rotY).translate(x, y, z));
 }
 // Façade principale : le côté qui donne sur la rue (de préférence vers la caméra)
 function frontOf(r) {
@@ -563,14 +575,12 @@ function landmark(type, r, cx, cz, w, d, base, top) {
   // Enseigne lumineuse au-dessus du rez-de-chaussée
   const sy = type === 'metro' ? base + 1.05 : type === 'office' ? base + 0.35 : base + FLOOR + 0.13;
   const sw = Math.min(span * 0.8, type === 'metro' ? 0.7 : 1.7);
-  const sg = add2(new THREE.PlaneGeometry(sw, 0.24), signMat(S[0], S[1], S[2] || '#ffffff'));
-  sg.castShadow = false; sg.position.set(px(type === 'metro' ? -half + 0.02 : 0.035), sy, pz(type === 'metro' ? -half + 0.02 : 0.035)); sg.rotation.y = rotY;
+  signPlane(sw, 0.24, signCell(S[0], S[1], S[2] || '#ffffff'), px(type === 'metro' ? -half + 0.02 : 0.035), sy, pz(type === 'metro' ? -half + 0.02 : 0.035), rotY);
 
   // Enseigne sur le toit, tournée vers la caméra : on reconnaît le lieu d'un coup d'œil, même de loin
   if (ROOF_SIGN.has(type)) {
     const ry = top + 0.62;
-    const rs = add2(new THREE.PlaneGeometry(1.25, 0.3), signMat(S[0], S[1], S[2] || '#ffffff'));
-    rs.castShadow = false; rs.position.set(cx, ry + 0.2, cz); rs.rotation.y = Math.PI / 4;
+    signPlane(1.25, 0.3, signCell(S[0], S[1], S[2] || '#ffffff'), cx, ry + 0.2, cz, Math.PI / 4);
     for (const k of [-0.45, 0.45]) solidGeos.push(paint(box(0.03, 0.22, 0.03, cx + k * 0.707, ry - 0.05, cz - k * 0.707), 0x3a3d46));
   }
   if (type === 'cityhall' || type === 'court' || type === 'bank') {
@@ -1039,6 +1049,11 @@ for (const k of Object.keys(STYLE_GEOS)) add(STYLE_GEOS[k], STYLE_MATS[k]);
 add(shopGeos, mats.shop);
 add(glassGeos, mats.glass);
 add(roofGeos, mats.roof);
+if (signGeos.length) {
+  const st = new THREE.CanvasTexture(SIGN_CV); st.colorSpace = THREE.SRGBColorSpace; st.anisotropy = 4;
+  const sm = new THREE.Mesh(mergeGeometries(signGeos), new THREE.MeshBasicMaterial({ map: st, toneMapped: false }));
+  sm.matrixAutoUpdate = false; sm.userData.noTap = true; scene.add(sm);
+}
 {
   const aoTex = canvasTex(128, (g, S) => {
     g.clearRect(0, 0, S, S);
@@ -1440,6 +1455,32 @@ function pickNext(c) {
 }
 // Voitures sur leur voie (à droite), vélos sur la piste cyclable, plus lents
 const LANE = { car: 0.24, bike: 0.5 + RW - 0.115 };
+// Véhicules regroupés : UN objet instancié par type (voiture, camionnette, taxi, bus) au lieu d'un objet par véhicule.
+// La géométrie est construite en carrosserie blanche ; l'attribut « tint » (1 = carrosserie) dit où appliquer la couleur
+// de l'instance (vitres, roues, pare-chocs, lumineux du taxi gardent la leur).
+const carMat = mats.solid.clone();
+carMat.onBeforeCompile = sh => {
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute float tint;')
+    .replace('#include <color_vertex>', `#include <color_vertex>
+#ifdef USE_INSTANCING_COLOR
+  vColor.xyz /= max(instanceColor.xyz, vec3(0.0001));
+  vColor.xyz *= mix(vec3(1.0), instanceColor.xyz, tint);
+#endif`);
+};
+carMat.customProgramCacheKey = () => 'car-tint';
+const VI = {};
+for (const type of Object.keys(VEH)) {
+  const g = VEH[type].build(type === 'bus' ? VEH.bus.colors[0] : 0xffffff);
+  const col = g.attributes.color, tint = new Float32Array(col.count);
+  if (type !== 'bus') for (let i = 0; i < col.count; i++) { const r = col.getX(i), gg = col.getY(i), b = col.getZ(i); tint[i] = Math.abs(r - gg) < 0.002 && Math.abs(gg - b) < 0.002 && r > 0.45 ? 1 : 0; }
+  g.setAttribute('tint', new THREE.BufferAttribute(tint, 1));
+  const im = new THREE.InstancedMesh(g, carMat, MAX_VEH);
+  im.count = 0; im.frustumCulled = false; im.userData.noTap = true;
+  im.setColorAt(0, C(0xffffff));
+  scene.add(im); VI[type] = im;
+}
+const WHITE = C(0xffffff);
 // type de véhicule tiré au sort (les bus seulement sur la rue principale, depuis ses deux bouts)
 function spawnCar(kind = 'car') {
   let gt = gates[Math.floor(rnd() * gates.length)];
@@ -1447,11 +1488,12 @@ function spawnCar(kind = 'car') {
   if (kind === 'car') { const r = rnd(); type = r < 0.62 ? 'car' : r < 0.82 ? 'van' : 'taxi'; }
   if (kind === 'bus') { const av = gates.filter(g => T(g.x, g.y).avenue); if (!av.length) return; gt = av[Math.floor(rnd() * av.length)]; }
   const def = VEH[type];
-  const geo = kind === 'bike' ? riderGeos[Math.floor(rnd() * riderGeos.length)] : geoFor(type, def.colors[Math.floor(rnd() * def.colors.length)]);
-  const mesh = new THREE.Mesh(geo, mats.solid);
-  scene.add(mesh);
+  // vélo : un objet à lui ; voiture / camionnette / taxi / bus : une instance de l'objet de son type (mesh = simple repère, hors scène)
+  let mesh, color = WHITE;
+  if (kind === 'bike') { mesh = new THREE.Mesh(riderGeos[Math.floor(rnd() * riderGeos.length)], mats.solid); scene.add(mesh); }
+  else { mesh = new THREE.Object3D(); mesh.matrixAutoUpdate = false; if (type !== 'bus') color = C(def.colors[Math.floor(rnd() * def.colors.length)]); }
   const speed = kind === 'bike' ? 0.9 + rnd() * 0.4 : kind === 'bus' ? 1.5 : type === 'van' ? 1.8 + rnd() * 0.5 : 2.0 + rnd();
-  const c = { kind, type, mesh, x: gt.x, y: gt.y, dir: gt.dir, t: 0, v: speed * 0.7, speed, len: kind === 'bike' ? 0.3 : def.len, alive: true, brake: false, served: null };
+  const c = { kind, type, mesh, color, x: gt.x, y: gt.y, dir: gt.dir, t: 0, v: speed * 0.7, speed, len: kind === 'bike' ? 0.3 : def.len, alive: true, brake: false, served: null };
   c.next = pickNext(c);
   cars.push(c);
 }
@@ -1460,6 +1502,7 @@ const pickNextBus = c => (roadAt(c.x + c.dir[0], c.y + c.dir[1]) ? { x: c.x + c.
 for (let i = 0; i < 10; i++) { spawnCar(); const c = cars[cars.length - 1]; for (let k = Math.floor(rnd() * 14); k > 0 && c.next; k--) { c.x = c.next.x; c.y = c.next.y; c.dir = c.next.dir; c.next = pickNext(c); } }
 let busClock = 0;
 function updateCars(dt) {
+  for (const im of Object.values(VI)) im.count = 0;
   const night = world.hour < 7 || world.hour >= 20.5;
   const blink = Math.floor(performance.now() / 380) % 2 === 0;
   let li = 0, pi = 0;
@@ -1510,9 +1553,9 @@ function updateCars(dt) {
     const px = c.x + nd[0] * c.t + ox, pz = c.y + nd[1] * c.t + oz;
     c.mesh.position.set(px, 0.005, pz);
     c.mesh.rotation.y = Math.atan2(-(c.dir[1] * (1 - k) + nd[1] * k), c.dir[0] * (1 - k) + nd[0] * k);
+    if (c.kind !== 'bike') { c.mesh.updateMatrix(); const im = VI[c.type]; if (im.count < MAX_VEH) { im.setMatrixAt(im.count, c.mesh.matrix); im.setColorAt(im.count, c.color); im.count++; } }
     // feux : phares (la nuit), feux arrière (stop plus forts), clignotant orange avant un virage
     if (c.kind !== 'bike' && li + 4 <= MAX_VEH * 4) {
-      c.mesh.updateMatrix();
       const [fx, fz, fy] = VEH[c.type].lights;
       // clignotant : quand le prochain virage approche (case suivante tourne) ; côté gauche = +z dans le repère du véhicule
       const turnSoon = turning;
@@ -1533,9 +1576,10 @@ function updateCars(dt) {
     }
   }
   vlights.count = li; vpools.count = pi; vpools.visible = pi > 0;
+  for (const im of Object.values(VI)) { im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; im.visible = im.count > 0; }
   vlights.instanceMatrix.needsUpdate = true; if (vlights.instanceColor) vlights.instanceColor.needsUpdate = true;
   vpools.instanceMatrix.needsUpdate = true;
-  for (const c of cars) if (!c.alive) scene.remove(c.mesh);
+  for (const c of cars) if (!c.alive && c.kind === 'bike') scene.remove(c.mesh);
   for (let i = cars.length - 1; i >= 0; i--) if (!cars[i].alive) cars.splice(i, 1);
   const day = world.hour > 6 && world.hour < 22;
   const nCar = cars.filter(c => c.kind === 'car').length, nBike = cars.filter(c => c.kind === 'bike').length, nBus = cars.length - nCar - nBike;
@@ -1756,6 +1800,7 @@ const PIN_COLORS = {
 let pinsEl = null;
 const pins = [];
 const camGoal = { t: null };
+const TV1 = new THREE.Vector3(), TV2 = new THREE.Vector3(), TV3 = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), GOAL = new THREE.Vector3();
 const api = { renderer, scene, camera, controls };
 function centerOn(x, z, instant = false) {
   const goal = new THREE.Vector3(x, 0, z);
@@ -1807,7 +1852,7 @@ function applyRotation(dt) {
   if (Math.abs(rotLeft) < 1e-4) return;
   const step = Math.sign(rotLeft) * Math.min(Math.abs(rotLeft), dt * 3.2);
   rotLeft -= step;
-  const off = camera.position.clone().sub(controls.target).applyAxisAngle(new THREE.Vector3(0, 1, 0), step);
+  const off = TV1.copy(camera.position).sub(controls.target).applyAxisAngle(UP, step);
   camera.position.copy(controls.target).add(off);
   dirty = true;
 }
@@ -1994,10 +2039,10 @@ function updateGame(dt) {
   if (walking && pv && pv.dir) { const n = Math.hypot(pv.dir[0], pv.dir[1]) || 1; camWalk.ax += (pv.dir[0] / n - camWalk.ax) * Math.min(1, dt * 2); camWalk.az += (pv.dir[1] / n - camWalk.az) * Math.min(1, dt * 2); }
   camWalk.ahead += ((walking ? 0.9 : 0) - camWalk.ahead) * Math.min(1, dt * 1.5);
   const gx = me ? me.px + camWalk.ax * camWalk.ahead : 0, gz = me ? me.py + camWalk.az * camWalk.ahead : 0;
-  if (api.follow && me && me.outdoors && !userDrag && Math.hypot(controls.target.x - gx, controls.target.z - gz) > 0.03) camGoal.t = new THREE.Vector3(gx, 0, gz);
+  if (api.follow && me && me.outdoors && !userDrag && Math.hypot(controls.target.x - gx, controls.target.z - gz) > 0.03) camGoal.t = GOAL.set(gx, 0, gz);
   // zoom doux : un peu plus près en marchant, retour au zoom d'avant une fois arrivé
   if (api.follow && me && me.outdoors && !userDrag && !interiorOn && performance.now() - lastUserCam > 4000) {
-    const off = camera.position.clone().sub(controls.target), dist = off.length();
+    const off = TV1.copy(camera.position).sub(controls.target), dist = off.length();
     let want = null;
     if (walking) { camWalk.idle = 0; if (camWalk.base == null) camWalk.base = dist; if (dist > WALK_DIST) want = WALK_DIST; }
     else if (camWalk.base != null) { camWalk.idle += dt; if (camWalk.idle > 1.5) { want = camWalk.base; if (Math.abs(dist - want) < 0.05) camWalk.base = null; } }
@@ -2007,7 +2052,7 @@ function updateGame(dt) {
   if (findMe) {
     let show = false;
     if (me && me.outdoors && !interiorOn) {
-      const sp = project(new THREE.Vector3(me.px, 0.3, me.py));
+      const sp = project(TV2.set(me.px, 0.3, me.py));
       // zone libre de l'écran (sous la barre du haut et la carte d'objectif, à gauche de la colonne d'outils, au-dessus de la barre du bas)
       // (relue une fois par seconde : pas de mesure du DOM à chaque image)
       if (!findMe._at || performance.now() - findMe._at > 1000) {
@@ -2034,7 +2079,7 @@ function updateGame(dt) {
   updateRoute();
   // la caméra glisse vers sa cible
   if (camGoal.t) {
-    const d = camGoal.t.clone().sub(controls.target);
+    const d = TV3.copy(camGoal.t).sub(controls.target);
     if (d.length() < 0.02) camGoal.t = null;
     else { d.multiplyScalar(Math.min(1, dt * 5)); controls.target.add(d); camera.position.add(d); }
   }
@@ -2100,7 +2145,7 @@ function updateGame(dt) {
     const live = performance.now() < +arrow.dataset.until;
     arrow.style.display = live ? '' : 'none';
     if (live) {
-      const pos = arrow._actor ? new THREE.Vector3(arrow._actor.px, 0.75, arrow._actor.py) : arrow._pos;
+      const pos = arrow._actor ? TV2.set(arrow._actor.px, 0.75, arrow._actor.py) : arrow._pos;
       const s = project(pos);
       arrow.style.transform = `translate(${s.x}px, ${s.y + Math.sin(performance.now() / 150) * 5}px)`;
     }
@@ -2532,7 +2577,7 @@ function frame() {
     let v = people.get(a.id);
     // (personnages préparés peu à peu : 4 par image au plus, et seulement ceux qui sont dehors → démarrage sans à-coup)
     if (!v) { if (!a.outdoors || (!a.isPlayer && newViews >= 4)) continue; newViews++; v = personView(a); people.set(a.id, v); }
-    const show = a.outdoors;
+    const show = a.outdoors && (!mobile || a.isPlayer || (a.px - camera.position.x) ** 2 + (a.py - camera.position.z) ** 2 < 1100);
     v.g.visible = show;
     if (!show) continue;
     const mx = a.px - v.last.x, my = a.py - v.last.y;
